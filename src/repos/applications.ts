@@ -4,6 +4,12 @@ import { jsonDb, serializeRow } from "../db/json.js";
 import { serialize } from "../lib/serialize.js";
 import { randomUUID } from "node:crypto";
 
+/** Matches a number whatever its capitals and spacing, so "exp82" and "EXP 82" count as the same. */
+export function sameNumber(value: string) {
+  const chars = [...value.replace(/\s+/g, "")].map((c) => c.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
+  return new RegExp(`^\\s*${chars.join("\\s*")}\\s*$`, "i");
+}
+
 function flattenMongo(doc: any) {
   const a = serialize<any>(doc);
   a.containers = (doc.containers ?? []).map((c: any) => serialize(c));
@@ -18,7 +24,7 @@ function ensureSubIds(list: any[] = []) {
   return list.map((x, i) => ({ ...x, id: x.id || randomUUID(), seq: x.seq ?? i }));
 }
 
-function matchesCountry(app: any, filter: Record<string, unknown>) {
+export function matchesCountry(app: any, filter: Record<string, unknown>) {
   if (!filter || !Object.keys(filter).length) return true;
   if (filter.final_destination_text) {
     const dest = (filter.final_destination_text as any).$in;
@@ -41,22 +47,38 @@ function matchesCountry(app: any, filter: Record<string, unknown>) {
 
 export const applicationsRepo = {
   async nextAppNo() {
-    const year = String(new Date().getFullYear()).slice(-2);
-    const prefix = `SHE${year}`;
-    let last: string | undefined;
+    const prefix = `SHE${String(new Date().getFullYear()).slice(-2)}`;
+    // Numbers typed by an admin may look different, so only plain running numbers count here.
+    const running = new RegExp(`^${prefix}(\\d{4,6})$`);
+    const used: string[] =
+      dbMode === "mongo"
+        ? (await Application.find({ app_no: running }).select("app_no").lean()).map((a: any) => a.app_no)
+        : jsonDb.find("applications").map((a) => String(a.app_no));
+    const last = Math.max(0, ...used.map((n) => Number(running.exec(n)?.[1] || 0)));
+    return `${prefix}${String(last + 1).padStart(4, "0")}`;
+  },
+  /** The application that already uses a number, if there is one. Application numbers are never reused, even after deleting. */
+  async findByNumber(field: "app_no" | "invoice_no" | "inr_invoice_no", value: string, opts: { exceptId?: string; year?: string } = {}): Promise<any> {
+    const number = sameNumber(value);
     if (dbMode === "mongo") {
-      const row = await Application.findOne({ app_no: new RegExp(`^${prefix}`) }).sort({ app_no: -1 }).lean();
-      last = row?.app_no;
-    } else {
-      last = jsonDb
-        .find("applications")
-        .map((a) => a.app_no as string)
-        .filter((n) => n?.startsWith(prefix))
-        .sort()
-        .at(-1);
+      const query: any = { [field]: number };
+      if (opts.exceptId) query._id = { $ne: opts.exceptId };
+      if (field !== "app_no") query.deleted_at = { $in: [null, undefined] };
+      if (opts.year) query.financial_year = opts.year;
+      const row = await Application.findOne(query);
+      return row ? flattenMongo(row) : null;
     }
-    const n = last ? Number(String(last).replace(prefix, "")) + 1 : 1;
-    return `${prefix}${String(Number.isFinite(n) ? n : 1).padStart(4, "0")}`;
+    const row = jsonDb
+      .find("applications")
+      .find((a) => a.id !== opts.exceptId && number.test(String(a[field] ?? "")) && (field === "app_no" || !a.deleted_at) && (!opts.year || a.financial_year === opts.year));
+    return row ? serializeRow(row) : null;
+  },
+  async setAppNo(id: string, app_no: string) {
+    if (dbMode === "mongo") {
+      const row = await Application.findByIdAndUpdate(id, { app_no }, { new: true });
+      return row ? flattenMongo(row) : null;
+    }
+    return serializeRow(jsonDb.updateById("applications", id, { app_no }));
   },
   async list(filter: Record<string, unknown>, opts?: { skip?: number; limit?: number; sort?: Record<string, 1 | -1> }) {
     const skip = opts?.skip ?? 0;
@@ -155,6 +177,7 @@ function matchesQuery(app: any, filter: Record<string, unknown>) {
   if (filter.status && app.status !== filter.status) return false;
   if (filter.created_by && app.created_by !== filter.created_by) return false;
   if (filter.assigned_to && app.assigned_to !== filter.assigned_to) return false;
+  if (filter.load_no && app.load_no !== filter.load_no) return false;
   if (filter.$or) return true;
   return true;
 }

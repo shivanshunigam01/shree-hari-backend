@@ -10,6 +10,8 @@ const app = createApp();
 let adminToken = "";
 let staffToken = "";
 let appId = "";
+const post = (url: string, body: object, token = adminToken) => request(app).post(url).set("Authorization", `Bearer ${token}`).send(body);
+const patch = (url: string, body: object, token = adminToken) => request(app).patch(url).set("Authorization", `Bearer ${token}`).send(body);
 
 beforeAll(async () => {
   loadJsonDb();
@@ -124,13 +126,21 @@ describe("export pack rules", () => {
     expect(res.body.data.invoice_no).toBeFalsy();
   });
 
-  it("admin can save weekly FX rate", async () => {
+  it("keeps one dollar rate per day", async () => {
     const res = await request(app)
       .post("/api/fx-rates")
       .set("Authorization", `Bearer ${adminToken}`)
-      .send({ week_start: "2026-04-06", usd_inr: 86.5, note: "test week" });
+      .send({ rate_date: "2026-04-06", usd_inr: 86.5 });
     expect(res.status).toBe(201);
     expect(res.body.data.usd_inr).toBe(86.5);
+    const list = async () => (await request(app).get("/api/fx-rates").set("Authorization", `Bearer ${adminToken}`)).body.data;
+    expect((await list()).today).toBeNull(); // an older rate is never used for today
+    await post("/api/fx-rates", { usd_inr: 90 });
+    await post("/api/fx-rates", { usd_inr: 93 });
+    const { today, items, date } = await list();
+    expect(today.usd_inr).toBe(93);
+    expect(items.filter((r: any) => r.rate_date === date)).toHaveLength(1);
+    expect((await post("/api/fx-rates", { rate_date: "2099-01-01", usd_inr: 90 })).status).toBe(400);
   });
 
   it("blocks packing list until payment and INR invoice", async () => {
@@ -149,5 +159,58 @@ describe("documents", () => {
       .set("Authorization", `Bearer ${adminToken}`)
       .attach("file", Buffer.from("MZ"), "virus.exe");
     expect(res.status).toBeGreaterThanOrEqual(400);
+  });
+});
+
+describe("numbers", () => {
+  const goods = { consignee_name: "Number Buyer", final_destination_text: "USA", items: [{ description: "PAN", quantity: 1, unit: "PCS", rate: 1 }] };
+  const make = async (extra = {}) => (await post("/api/applications", { ...goods, ...extra })).body.data;
+
+  it("admin changes an application number, but never to one in use", async () => {
+    const [a, b] = [await make(), await make()];
+    expect((await post(`/api/applications/${a.id}/app-no`, { app_no: "my-500" })).body.data.app_no).toBe("MY-500");
+    const clash = await post(`/api/applications/${b.id}/app-no`, { app_no: "MY-500" });
+    expect(clash.status).toBe(409);
+    expect(clash.body.message).toMatch(/already used/);
+    const check = await request(app).get(`/api/applications/${b.id}/app-no?value=my-500`).set("Authorization", `Bearer ${adminToken}`);
+    expect(check.body.data.free).toBe(false);
+    expect((await post(`/api/applications/${b.id}/app-no`, { app_no: "X-1" }, staffToken)).status).toBe(403);
+    expect((await make()).app_no).toMatch(/^SHE\d{6}$/); // automatic numbers carry on
+  });
+
+  it("invoice and INR invoice numbers run in sequence and only an admin types them", async () => {
+    const put = (kind: string, next: number) => request(app).put("/api/settings/sequences").set("Authorization", `Bearer ${adminToken}`).send({ kind, next });
+    await put("invoice", 501);
+    await put("inr_invoice", 701);
+    const [a, b, c] = [await make(), await make({ invoice_no: "EXP 502" }), await make()];
+    const next = async (id: string, type: string) => (await post(`/api/applications/${id}/next-number`, { type })).body.data;
+    expect((await next(a.id, "invoice")).invoice_no).toBe("EXP 501");
+    expect((await next(c.id, "invoice")).invoice_no).toBe("EXP 503"); // 502 was typed by hand
+    const inr = await next(a.id, "inr_invoice");
+    expect([inr.inr_invoice_no, Boolean(inr.inr_invoice_date)]).toEqual(["INR 701", true]);
+    expect((await patch(`/api/applications/${b.id}`, { invoice_no: "exp 501" })).status).toBe(409);
+    expect((await patch(`/api/applications/${b.id}`, { inr_invoice_no: "INR 9", inr_invoice_date: "2026-01-05" })).status).toBe(200);
+    expect((await patch(`/api/applications/${b.id}`, { inr_invoice_no: "INR 10" }, staffToken)).status).toBe(403);
+  });
+});
+
+describe("proformas", () => {
+  const goods = { consignee_name: "PI Buyer", items: [{ description: "PAN", quantity: 10, unit: "SET", rate: 47 }] };
+  it("allows rupees only for Nepal and Bhutan", async () => {
+    expect((await post("/api/proformas", { ...goods, invoice_currency: "INR", final_destination_text: "ZAMBIA" })).status).toBe(422);
+    const nepal = await post("/api/proformas", { ...goods, invoice_currency: "INR", final_destination_text: "NEPAL" });
+    expect(nepal.status).toBe(201);
+    expect((await patch(`/api/proformas/${nepal.body.data.id}`, { final_destination_text: "ZAMBIA" })).status).toBe(422);
+  });
+  it("saves many, each with its own number, apart from applications", async () => {
+    const first = (await post("/api/proformas", { ...goods, invoice_currency: "USD", show_bank: false, final_destination_text: "ZAMBIA" })).body.data;
+    expect(first).toMatchObject({ total_amount: 470, show_bank: false });
+    expect(first.proforma_no).toBeTruthy();
+    expect((await post("/api/proformas", { ...goods, proforma_no: first.proforma_no })).status).toBe(409);
+    const saved = await patch(`/api/proformas/${first.id}`, { consignee_name: "Renamed", version: first.version });
+    expect(saved.body.data).toMatchObject({ consignee_name: "Renamed", total_amount: 470, proforma_no: first.proforma_no });
+    expect((await patch(`/api/proformas/${first.id}`, { consignee_name: "Old copy", version: first.version })).status).toBe(409);
+    const list = await request(app).get("/api/proformas?search=renamed").set("Authorization", `Bearer ${adminToken}`);
+    expect(list.body.data.total).toBe(1);
   });
 });

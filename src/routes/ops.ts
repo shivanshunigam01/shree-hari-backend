@@ -5,11 +5,15 @@ import { countryFilter } from "../services/applications.js";
 import { auditRepo, documentsRepo, settingsRepo, billingRepo, fxRepo } from "../repos/ops.js";
 import { numbering } from "../services/numbering.js";
 import { fail, ok } from "../lib/http.js";
+import { COMPANY_DEFAULTS } from "../constants/company.js";
+import { writeAudit } from "../services/audit.js";
 import { normalizeStatus } from "../constants/status.js";
 import { upload, assertImage } from "../middleware/upload.js";
 import { storage } from "../services/storage.js";
 import { generateExportPdf, type PdfKind } from "../services/pdf/index.js";
 import { upsertIssuedBilling } from "../services/billing.js";
+import { readSeal } from "../services/seal-reader.js";
+import { todayInIndia } from "../lib/dates.js";
 import path from "node:path";
 import fs from "node:fs";
 
@@ -78,11 +82,54 @@ reportsRouter.get("/countries", requirePermission("reports.view"), async (req: A
   return ok(res, Object.entries(map).map(([country, count]) => ({ country, count })));
 });
 
+const SEQUENCE_NAME = { invoice: "Invoice", inr_invoice: "INR invoice", proforma: "Proforma" };
+
 export const settingsRouter = Router();
 settingsRouter.use(authJwt);
 settingsRouter.get("/", async (_req, res) => ok(res, await settingsRepo.get()));
+settingsRouter.get("/sequences", async (_req, res) => ok(res, await numbering.sequences()));
+settingsRouter.put("/sequences", requirePermission("settings.manage"), async (req: AuthedRequest, res) => {
+  const kind = String(req.body?.kind || "") as keyof typeof SEQUENCE_NAME;
+  const next = Number(req.body?.next);
+  if (!(kind in SEQUENCE_NAME)) return fail(res, 400, "Unknown number sequence", "BAD_REQUEST");
+  if (!Number.isInteger(next) || next < 1 || next > 9_999_999) return fail(res, 422, "The next number must be a whole number from 1", "VALIDATION_ERROR");
+  await numbering.setNext(kind, next);
+  await writeAudit({ user: req.user, action: "SETTINGS_UPDATED", entityType: "settings", entityId: "sequences", description: `${SEQUENCE_NAME[kind]} numbers continue from ${next}`, ip: req.ip });
+  return ok(res, await numbering.sequences(), "Next number saved");
+});
 settingsRouter.patch("/", requirePermission("settings.manage"), async (req, res) => {
-  return ok(res, await settingsRepo.save(req.body ?? {}), "Settings saved");
+  const before: Record<string, unknown> = await settingsRepo.get();
+  const patch: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(req.body ?? {})) {
+    if (!(key in COMPANY_DEFAULTS)) continue;
+    if (Array.isArray((COMPANY_DEFAULTS as any)[key])) {
+      if (Array.isArray(value)) patch[key] = value.map((v) => String(v).trim()).filter(Boolean);
+    } else if (typeof value === "string") {
+      if (value.length > 600) return fail(res, 422, "One of the details is too long", "VALIDATION_ERROR");
+      patch[key] = value.trim();
+    }
+  }
+  for (const key of ["invoicePattern", "inrPattern", "proformaPattern"]) {
+    const pattern = patch[key];
+    if (typeof pattern === "string" && (pattern.split("{no}").length !== 2 || pattern.length > 40)) {
+      return fail(res, 422, "A number format needs {no} once, where the running number goes", "VALIDATION_ERROR");
+    }
+  }
+  if (patch.inrNumberMode && !["own", "same"].includes(String(patch.inrNumberMode))) return fail(res, 422, "Unknown choice for INR invoice numbers", "VALIDATION_ERROR");
+  if (patch.companyName === "") return fail(res, 422, "Company name is required", "VALIDATION_ERROR");
+  const saved = await settingsRepo.save(patch);
+  const changed = Object.keys(patch).filter((k) => String(before[k] ?? "") !== String(patch[k]));
+  if (changed.length) {
+    await writeAudit({
+      user: (req as AuthedRequest).user,
+      action: "SETTINGS_UPDATED",
+      entityType: "settings",
+      entityId: "company",
+      description: `Company settings changed: ${changed.map((k) => `${k} "${before[k] ?? ""}" to "${patch[k]}"`).join("; ")}`.slice(0, 1500),
+      ip: req.ip,
+    });
+  }
+  return ok(res, saved, "Settings saved");
 });
 
 export const documentsPublicRouter = Router();
@@ -154,6 +201,17 @@ uploadsRouter.post("/image", requirePermission("documents.upload", "masters.edit
   return ok(res, stored, "Uploaded", 201);
 });
 
+/** Stores a seal photo and reads the number printed on the seal. The photo is kept even when nothing can be read. */
+uploadsRouter.post("/seal", requirePermission("documents.upload", "applications.edit"), upload.single("file"), async (req, res) => {
+  if (!req.file) return fail(res, 400, "File is required", "VALIDATION_ERROR");
+  assertImage(req.file);
+  const [stored, reading] = await Promise.all([
+    storage.save(req.file.buffer, { folder: "seals", originalName: req.file.originalname, mimeType: req.file.mimetype }),
+    readSeal(req.file.buffer),
+  ]);
+  return ok(res, { url: stored.url, ...reading }, "Uploaded", 201);
+});
+
 export const billingRouter = Router();
 billingRouter.use(authJwt);
 billingRouter.get("/", requirePermission("billing.view"), async (_req, res) => ok(res, await billingRepo.list()));
@@ -174,10 +232,10 @@ billingRouter.get("/:id/download", requirePermission("billing.view", "documents.
     const kind = (String(bill.document_type || "proforma") as PdfKind);
     const allowed: PdfKind[] = ["invoice", "proforma", "packing_list", "annexure", "vgm", "inr_invoice"];
     if (!allowed.includes(kind)) return fail(res, 400, "This billing record has no downloadable PDF", "BAD_REQUEST");
-    if (kind === "proforma" || kind === "invoice" || kind === "inr_invoice") {
+    if (kind === "proforma") {
       const missingImg = (app.items || []).filter((it: any) => String(it.description || "").trim() && !String(it.image_url || "").trim());
       if (missingImg.length) {
-        return fail(res, 422, "Upload a product image on every PI / invoice line item", "VALIDATION_ERROR");
+        return fail(res, 422, "Upload a product image on every PI line item", "VALIDATION_ERROR");
       }
     }
     const pdf = await generateExportPdf(app, kind);
@@ -228,15 +286,16 @@ export const fxRouter = Router();
 fxRouter.use(authJwt);
 fxRouter.get("/", requirePermission("fx.manage", "applications.view"), async (_req, res) => {
   const items = await fxRepo.list();
-  const latest = await fxRepo.latest();
-  return ok(res, { items, latest });
+  const date = todayInIndia();
+  return ok(res, { items: items.slice(0, 120), date, today: items.find((r) => r.rate_date === date) ?? null });
 });
 fxRouter.post("/", requirePermission("fx.manage"), async (req: AuthedRequest, res) => {
   const usd_inr = Number(req.body?.usd_inr);
-  const week_start = String(req.body?.week_start || new Date().toISOString().slice(0, 10));
-  if (!usd_inr || usd_inr <= 0) return fail(res, 400, "usd_inr rate is required", "VALIDATION_ERROR");
-  const row = await fxRepo.create({
-    week_start,
+  const rate_date = String(req.body?.rate_date || todayInIndia());
+  if (!(usd_inr > 0) || usd_inr > 1000) return fail(res, 400, "Enter the dollar rate in rupees", "VALIDATION_ERROR");
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(rate_date) || rate_date > todayInIndia()) return fail(res, 400, "The date cannot be later than today", "VALIDATION_ERROR");
+  const row = await fxRepo.save({
+    rate_date,
     usd_inr,
     pairs: req.body?.pairs || { USD_INR: usd_inr },
     note: req.body?.note || "",

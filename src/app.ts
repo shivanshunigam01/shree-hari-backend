@@ -1,3 +1,4 @@
+import { proformasRouter } from "./routes/proformas.js";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -68,6 +69,7 @@ export function createApp() {
   app.use("/api/auth", authRouter);
   app.use("/api/users", usersRouter);
   app.use("/api/applications", applicationsRouter);
+  app.use("/api/proformas", proformasRouter);
   app.use("/api/masters", mastersRouter);
   app.use("/api/notifications", notificationsRouter);
   app.use("/api/dashboard", dashboardRouter);

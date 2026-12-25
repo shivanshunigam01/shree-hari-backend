@@ -95,11 +95,11 @@ export async function seedDemoPack() {
 
   const rates = await fxRepo.list();
   if (!(rates as any[])?.length) {
-    await fxRepo.create({
-      week_start: "2026-02-02",
+    await fxRepo.save({
+      rate_date: "2026-02-02",
       usd_inr: 86.25,
       pairs: { USD_INR: 86.25 },
-      note: "Training week rate (Kalinchowk pack style)",
+      note: "Training rate (Kalinchowk pack style)",
       created_by: "seed",
       created_by_name: "System",
       active: true,
@@ -158,7 +158,7 @@ export async function seedDemoPack() {
   const admin = actorFrom(adminRow);
   const staffUser = actorFrom(staffRow);
   const company = { ...COMPANY_DEFAULTS, ...(await settingsRepo.get()) };
-  const fx = await fxRepo.latest();
+  const fx = (await fxRepo.list())[0];
   const rate = Number((fx as any)?.usd_inr || 86.25);
 
   const shared = {

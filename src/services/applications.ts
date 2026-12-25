@@ -9,6 +9,7 @@ import type { AuthUser } from "../middleware/auth.js";
 import { seesAllCountries } from "../lib/roles.js";
 import { computeTotals, countryMatches, destIsNepalBhutan, isIndiaPort, resolveDocumentYear } from "../lib/export-rules.js";
 import { mastersRepo } from "../repos/masters.js";
+import { isAdminRole } from "../lib/roles.js";
 
 export function countryFilter(user: AuthUser) {
   if (seesAllCountries(user.role, user.countries)) return {};
@@ -64,7 +65,9 @@ async function applyPorts(body: any) {
   if (body.port_loading_text && loading && !isIndiaPort(loading.country)) {
     throw new HttpError(422, "Port of loading must be in India", "VALIDATION_ERROR", { port_loading_text: "Must be an India port" });
   }
-  if (body.port_discharge_text && discharge && body.final_destination_text && !countryMatches(discharge.country, body.final_destination_text)) {
+  // A landlocked buyer (Zambia through Dar es Salaam) has no port of its own in the master, so any port is allowed.
+  const hasOwnPort = ports.some((p: any) => p.country && countryMatches(p.country, body.final_destination_text));
+  if (body.port_discharge_text && discharge && body.final_destination_text && hasOwnPort && !countryMatches(discharge.country, body.final_destination_text)) {
     throw new HttpError(422, "Port of discharge must match the destination country", "VALIDATION_ERROR", {
       port_discharge_text: "Country does not match destination",
     });
@@ -73,6 +76,16 @@ async function applyPorts(body: any) {
     port_loading_address: loading?.address || body.port_loading_address || "",
     port_discharge_address: discharge?.address || body.port_discharge_address || "",
   };
+}
+
+/** Document numbers are given by the system. Only an admin may type one, and never one that is in use. */
+async function checkNumbers(user: AuthUser, body: any, existing: any, year: string) {
+  const changed = (field: string) => body[field] !== undefined && String(body[field] ?? "").trim() !== String(existing?.[field] ?? "").trim();
+  const locked = [["invoice_no", "invoice number"], ["inr_invoice_no", "INR invoice number"], ["inr_invoice_date", "INR invoice date"]].find(([field]) => changed(field));
+  if (locked && !isAdminRole(user.role)) throw new HttpError(403, `Only an admin can change the ${locked[1]}`, "FORBIDDEN");
+  for (const [field, kind] of [["invoice_no", "invoice"], ["inr_invoice_no", "inr_invoice"]] as const) {
+    if (changed(field) && String(body[field]).trim()) await numbering.assertFree(kind, String(body[field]), year, existing?.id);
+  }
 }
 
 function syncDoe(body: any) {
@@ -85,9 +98,11 @@ export const applicationService = {
 
   async create(user: AuthUser, body: any, ip?: string) {
     const company = await settingsRepo.get();
-    const fx = await fxRepo.latest();
-    const app_no = await numbering.application();
+    // Only the rate of the day itself, never an older one.
+    const fx = await fxRepo.today();
     const year = await resolveDocumentYear();
+    await checkNumbers(user, body, null, year);
+    const app_no = await numbering.application();
     const portPatch = await applyPorts(body);
     const doe = syncDoe(body);
     const created = await applicationsRepo.create({
@@ -100,20 +115,28 @@ export const applicationService = {
       financial_year: year,
       exchange_rate: body.exchange_rate ?? fx?.usd_inr ?? null,
       status: "DRAFT",
-      current_stage: "created",
+      current_stage: body.proforma_id ? "pi" : "created",
       created_by: user.id,
       created_by_name: user.name,
-      exporter_name: body.exporter_name || company.companyName || COMPANY_DEFAULTS.companyName,
-      exporter_address: body.exporter_address || company.exporterAddress || COMPANY_DEFAULTS.exporterAddress,
-      iec_no: body.iec_no || company.iec || COMPANY_DEFAULTS.iec,
-      gst_no: body.gst_no || company.gstin || COMPANY_DEFAULTS.gstin,
-      bin_no: body.bin_no || company.bin || COMPANY_DEFAULTS.bin,
-      aeo_no: body.aeo_no || company.aeo || COMPANY_DEFAULTS.aeo,
-      lut_no: body.lut_no || company.lutNo || COMPANY_DEFAULTS.lutNo,
-      state_of_origin: body.state_of_origin || COMPANY_DEFAULTS.stateOfOrigin,
-      declaration: body.declaration || COMPANY_DEFAULTS.declaration,
+      exporter_name: body.exporter_name || company.companyName,
+      exporter_address: body.exporter_address || company.exporterAddress,
+      iec_no: body.iec_no || company.iec,
+      gst_no: body.gst_no || company.gstin,
+      bin_no: body.bin_no || company.bin,
+      aeo_no: body.aeo_no || company.aeo,
+      lut_no: body.lut_no || company.lutNo,
+      state_of_origin: body.state_of_origin || company.stateOfOrigin,
+      // Kept with the application, so a later change in Settings does not alter papers already made.
+      commissionerate: body.commissionerate || company.commissionerate,
+      branch_code: body.branch_code || company.branchCode,
+      examining_officer: body.examining_officer || company.examiningOfficer,
+      permission_no: body.permission_no || company.permissionNo,
+      vgm_official: body.vgm_official || company.vgmOfficial,
+      vgm_contact: body.vgm_contact || company.vgmContact || body.vgm_official || company.vgmOfficial,
+      shipper_address: body.shipper_address || company.letterheadAddress,
+      declaration: body.declaration || company.declaration,
       rodtep_text: body.rodtep_text || COMPANY_DEFAULTS.rodtepText,
-      igst_bond_text: destIsNepalBhutan(body.final_destination_text) ? "" : body.igst_bond_text || COMPANY_DEFAULTS.igstBondText,
+      igst_bond_text: destIsNepalBhutan(body.final_destination_text) ? "" : body.igst_bond_text || company.igstBondText,
     });
     await writeAudit({
       user,
@@ -137,6 +160,7 @@ export const applicationService = {
     if (body.version != null && existing.version != null && Number(body.version) !== Number(existing.version)) {
       throw new HttpError(409, "This application was updated by someone else. Reload and try again.", "CONFLICT");
     }
+    await checkNumbers(user, body, existing, existing.financial_year);
     const portPatch = await applyPorts({ ...existing, ...body });
     const doe = syncDoe({ ...existing, ...body });
     if (destIsNepalBhutan(body.final_destination_text || existing.final_destination_text)) {
@@ -175,6 +199,7 @@ export const applicationService = {
     if (query.status) filter.status = query.status;
     if (query.created_by) filter.created_by = query.created_by;
     if (query.assigned_to) filter.assigned_to = query.assigned_to;
+    if (query.load) filter.load_no = query.load;
     if (query.mine === "1") filter.created_by = user.id;
     if (query.pending === "1") filter.status = "UNDER_REVIEW";
     if (query.drafts === "1") filter.status = "DRAFT";
@@ -185,7 +210,7 @@ export const applicationService = {
     let rows = items;
     if (search) {
       rows = rows.filter((a: any) =>
-        [a.app_no, a.invoice_no, a.consignee_name, a.final_destination_text, a.created_by_name]
+        [a.app_no, a.load_no, a.invoice_no, a.inr_invoice_no, a.consignee_name, a.final_destination_text, a.created_by_name]
           .join(" ")
           .toLowerCase()
           .includes(search),

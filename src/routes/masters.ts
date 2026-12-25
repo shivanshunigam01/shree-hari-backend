@@ -20,9 +20,20 @@ mastersRouter.get("/:table", requirePermission("masters.view"), async (req, res)
   return ok(res, rows ?? []);
 });
 
+/** Load numbers and e-way bills are picked by their number, so the same one cannot be there twice. */
+async function duplicate(table: string, name: unknown, exceptId?: string) {
+  if (!["loads", "way_bills"].includes(table) || name === undefined) return "";
+  const key = (v: unknown) => String(v ?? "").trim().toLowerCase();
+  if (!key(name)) return "Enter the number";
+  const rows: any[] = (await mastersRepo.list(table)) ?? [];
+  return rows.some((r) => r.id !== exceptId && key(r.name) === key(name)) ? `${String(name).trim()} is already in the list` : "";
+}
+
 mastersRouter.post("/:table", requirePermission("masters.create"), forbidViewerWrite, async (req: AuthedRequest, res) => {
   const table = tableParam(req);
   if (!mastersRepo.known(table)) return fail(res, 404, "Unknown master table", "NOT_FOUND");
+  const problem = await duplicate(table, req.body?.name ?? "");
+  if (problem) return fail(res, 409, problem, "CONFLICT");
   const created = await mastersRepo.create(table, { ...req.body, created_by: req.user!.id });
   await writeAudit({
     user: req.user,
@@ -51,6 +62,8 @@ mastersRouter.post("/:table/:id/image", requirePermission("masters.edit"), uploa
 mastersRouter.patch("/:table/:id", requirePermission("masters.edit"), forbidViewerWrite, async (req: AuthedRequest, res) => {
   const table = tableParam(req);
   if (!mastersRepo.known(table)) return fail(res, 404, "Unknown master table", "NOT_FOUND");
+  const problem = await duplicate(table, req.body?.name, req.params.id);
+  if (problem) return fail(res, 409, problem, "CONFLICT");
   const updated = await mastersRepo.update(table, req.params.id, { ...req.body, updated_by: req.user!.id });
   if (updated === false) return fail(res, 404, "Record not found", "NOT_FOUND");
   await writeAudit({

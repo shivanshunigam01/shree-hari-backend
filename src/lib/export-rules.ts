@@ -1,4 +1,5 @@
 import { settingsRepo } from "../repos/ops.js";
+import { containerVgm, invoiceCalc, packingLine, round } from "../services/docs/calc.js";
 
 export function defaultDocumentYear(d = new Date()) {
   const y = d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1;
@@ -21,8 +22,9 @@ export function countryMatches(portCountry?: string, dest?: string) {
   const b = String(dest || "").trim().toLowerCase();
   if (!a || !b) return true;
   if (a === b) return true;
-  if (b.includes(a) || a.includes(b)) return true;
-  return false;
+  // Whole words only: "Lusaka, Zambia" must not match "USA".
+  const has = (text: string, name: string) => ` ${text.replace(/[^\p{L}\p{N}]+/gu, " ")} `.includes(` ${name.replace(/[^\p{L}\p{N}]+/gu, " ").trim()} `);
+  return has(b, a) || has(a, b);
 }
 
 export function isIndiaPort(country?: string) {
@@ -54,32 +56,20 @@ export function indianMoneyWords(n: number) {
 }
 
 export function computeTotals(body: any) {
-  const items = body.items ?? [];
-  const extras =
-    (Number(body.loading_charge) || 0) +
-    (Number(body.price_increase) || 0) +
-    (Number(body.freight) || 0);
-  const goods = items.reduce((s: number, it: any) => s + (Number(it.amount) || 0), 0);
-  const total_amount = goods + extras;
-  const total_packages = items.reduce((s: number, it: any) => s + (Number(it.packages) || 0), 0);
-  const total_net_weight = items.reduce((s: number, it: any) => s + (Number(it.net_weight) || 0), 0);
-  const total_gross_weight = items.reduce((s: number, it: any) => s + (Number(it.gross_weight) || 0), 0);
-  const rate = Number(body.exchange_rate) || 0;
-  const fx_amount = total_amount;
-  const inr_amount = rate ? Number((fx_amount * rate).toFixed(2)) : Number(body.inr_amount) || 0;
-  const containers = (body.containers ?? []).map((c: any) => {
-    const cargo = Number(c.gross_weight || total_gross_weight || 0);
-    const tare = Number(c.tare_weight || 0);
-    const vgm = Number(c.vgm_weight) || (cargo && tare ? cargo + tare : cargo);
-    return { ...c, vgm_weight: vgm || c.vgm_weight };
+  const calc = invoiceCalc(body);
+  const containers = (body.containers ?? []).map((c: any, i: number) => {
+    const { total } = containerVgm(body, i);
+    return { ...c, vgm_weight: total || c.vgm_weight };
   });
   return {
-    total_amount,
-    total_packages,
-    total_net_weight,
-    total_gross_weight,
-    fx_amount,
-    inr_amount,
+    items: calc.items,
+    packing_lines: (body.packing_lines ?? []).map(packingLine),
+    total_amount: calc.usdTotal,
+    total_packages: calc.packages,
+    total_net_weight: calc.net,
+    total_gross_weight: calc.gross,
+    fx_amount: calc.usdTotal,
+    inr_amount: calc.ex ? round(calc.inrTotal) : Number(body.inr_amount) || 0,
     containers,
   };
 }
@@ -88,10 +78,4 @@ export function sealsVerified(containers: any[] = []) {
   const used = containers.filter((c) => String(c.container_no || "").trim());
   if (!used.length) return true;
   return used.every((c) => c.line_seal_photo_url && c.electronic_seal_photo_url);
-}
-
-export function fxAmountsMatch(fxAmount: number, rate: number, inrAmount: number) {
-  if (!rate) return false;
-  const expected = Number((fxAmount * rate).toFixed(2));
-  return Math.abs(expected - Number(inrAmount || 0)) <= 1;
 }

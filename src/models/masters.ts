@@ -23,7 +23,9 @@ export const Customer = modelOf("Customer", {
 
 export const Product = modelOf("Product", {
   name: { type: String, required: true },
+  // Several codes or headings are kept in one text, separated by commas.
   hsn_code: String,
+  product_header: String,
   unit: String,
   default_rate: Number,
   description: String,
@@ -74,6 +76,30 @@ export const Supplier = modelOf("Supplier", {
   phone: String,
   gst_no: String,
   factory_address: String,
+  invoice_no: String,
+  invoice_date: String,
+  ...soft,
+});
+
+/** Load numbers that applications can be filed under. */
+export const Load = modelOf("Load", {
+  name: { type: String, required: true },
+  load_date: String,
+  notes: String,
+  ...soft,
+});
+
+export const WayBill = modelOf("WayBill", {
+  name: { type: String, required: true },
+  bill_date: String,
+  supplier_name: String,
+  ...soft,
+});
+
+/** Ready-made notes for the invoice and the packing list. */
+export const SampleNote = modelOf("SampleNote", {
+  name: { type: String, required: true },
+  used_on: String,
   ...soft,
 });
 
@@ -97,6 +123,9 @@ export const MASTER_MODELS: Record<string, Model<any>> = {
   shipping_lines: ShippingLine,
   banks: Bank,
   suppliers: Supplier,
+  loads: Load,
+  way_bills: WayBill,
+  sample_notes: SampleNote,
 };
 
 export const MASTER_TABLES = Object.keys(MASTER_MODELS);

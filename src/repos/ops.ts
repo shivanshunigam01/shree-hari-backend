@@ -3,6 +3,7 @@ import { AuditLog, ApprovalHistory, AppDocument, Counter, CompanySettings, Billi
 import { jsonDb, serializeRow } from "../db/json.js";
 import { serialize, serializeMany } from "../lib/serialize.js";
 import { COMPANY_DEFAULTS } from "../constants/company.js";
+import { todayInIndia } from "../lib/dates.js";
 
 export const auditRepo = {
   async create(doc: Record<string, unknown>) {
@@ -68,6 +69,20 @@ export const documentsRepo = {
 };
 
 export const countersRepo = {
+  /** The number used last, without using one up. */
+  async last(key: string): Promise<number> {
+    const row = dbMode === "mongo" ? await Counter.findOne({ key }) : jsonDb.findOne("counters", { key });
+    return Number(row?.seq || 0);
+  },
+  async set(key: string, seq: number) {
+    if (dbMode === "mongo") {
+      await Counter.findOneAndUpdate({ key }, { seq }, { upsert: true });
+      return;
+    }
+    const row = jsonDb.findOne("counters", { key });
+    if (row) jsonDb.updateById("counters", row.id, { seq });
+    else jsonDb.insert("counters", { key, seq, id: key });
+  },
   async next(key: string) {
     if (dbMode === "mongo") {
       const row = await Counter.findOneAndUpdate({ key }, { $inc: { seq: 1 } }, { new: true, upsert: true });
@@ -94,7 +109,8 @@ export const settingsRepo = {
     return { ...COMPANY_DEFAULTS, ...((row?.value as Record<string, unknown>) || {}) };
   },
   async save(value: Record<string, unknown>) {
-    const merged = { ...COMPANY_DEFAULTS, ...value };
+    // A partial save must not put the other details back to their defaults.
+    const merged = { ...(await this.get()), ...value };
     if (dbMode === "mongo") {
       await CompanySettings.findOneAndUpdate({ key: "company" }, { value: merged }, { upsert: true, new: true });
       return merged;
@@ -140,24 +156,24 @@ export const billingRepo = {
   },
 };
 
+/** One dollar rate per day. A rate only counts for its own date, so an old one is never used by mistake. */
 export const fxRepo = {
-  async list() {
-    if (dbMode === "mongo") return serializeMany(await FxRate.find().sort({ week_start: -1, created_at: -1 }).limit(52));
-    return jsonDb.find("fx_rates").map(serializeRow);
+  async list(): Promise<any[]> {
+    const rows: any[] =
+      dbMode === "mongo" ? serializeMany(await FxRate.find().sort({ created_at: -1 }).limit(400)) : jsonDb.find("fx_rates").map(serializeRow);
+    return rows
+      .map((r) => ({ ...r, rate_date: String(r.rate_date || r.week_start || "").slice(0, 10) }))
+      .sort((a, b) => b.rate_date.localeCompare(a.rate_date) || String(b.created_at).localeCompare(String(a.created_at)));
   },
-  async create(doc: Record<string, unknown>) {
-    if (dbMode === "mongo") return serialize(await FxRate.create(doc));
-    return serializeRow(jsonDb.insert("fx_rates", doc));
-  },
-  async latest() {
+  async save(doc: { rate_date: string } & Record<string, unknown>) {
+    const same = (await this.list()).find((r) => r.rate_date === doc.rate_date);
     if (dbMode === "mongo") {
-      const row = await FxRate.findOne().sort({ week_start: -1, created_at: -1 });
-      return row ? serialize(row) : null;
+      return serialize(same ? await FxRate.findByIdAndUpdate(same.id, doc, { new: true }) : await FxRate.create(doc));
     }
-    const rows = jsonDb
-      .find("fx_rates")
-      .slice()
-      .sort((a, b) => String(b.week_start || "").localeCompare(String(a.week_start || "")));
-    return rows[0] ? serializeRow(rows[0]) : null;
+    return serializeRow(same ? jsonDb.updateById("fx_rates", same.id, doc) : jsonDb.insert("fx_rates", doc));
+  },
+  async today() {
+    const date = todayInIndia();
+    return (await this.list()).find((r) => r.rate_date === date) ?? null;
   },
 };

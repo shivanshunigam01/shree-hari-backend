@@ -103,7 +103,9 @@ export const BillingRecord = mongoose.models.BillingRecord || mongoose.model("Bi
 
 const fxSchema = new Schema(
   {
-    week_start: { type: String, required: true },
+    rate_date: String,
+    // Rates saved before daily rates have only this.
+    week_start: String,
     usd_inr: { type: Number, required: true },
     pairs: { type: Schema.Types.Mixed, default: {} },
     note: String,
@@ -113,6 +115,6 @@ const fxSchema = new Schema(
   },
   { timestamps: { createdAt: "created_at", updatedAt: "updated_at" } },
 );
-fxSchema.index({ week_start: -1 });
+fxSchema.index({ rate_date: -1 });
 
 export const FxRate = mongoose.models.FxRate || mongoose.model("FxRate", fxSchema);
