@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type NextFunction, type Response } from "express";
 import { authJwt, forbidViewerWrite, requirePermission, type AuthedRequest } from "../middleware/auth.js";
 import { mastersRepo, notificationsRepo } from "../repos/masters.js";
 import { fail, ok } from "../lib/http.js";
@@ -13,7 +13,16 @@ function tableParam(req: { params: Record<string, string | string[] | undefined>
   return mastersRepo.normalizeTable(String(req.params.table || ""));
 }
 
-mastersRouter.get("/:table", requirePermission("masters.view"), async (req, res) => {
+/** Each list has its own permission, such as "customers.edit". */
+function allow(action: string) {
+  return (req: AuthedRequest, res: Response, next: NextFunction) => {
+    // The papers need these lists to choose from, so anyone who works on papers can read them.
+    const papers = action === "view" ? ["applications.view", "applications.create", "proforma.view", "proforma.create"] : [];
+    return requirePermission(`${tableParam(req)}.${action}`, ...papers)(req, res, next);
+  };
+}
+
+mastersRouter.get("/:table", allow("view"), async (req, res) => {
   const table = tableParam(req);
   if (!mastersRepo.known(table)) return fail(res, 404, "Unknown master table", "NOT_FOUND");
   const rows = await mastersRepo.list(table);
@@ -29,7 +38,7 @@ async function duplicate(table: string, name: unknown, exceptId?: string) {
   return rows.some((r) => r.id !== exceptId && key(r.name) === key(name)) ? `${String(name).trim()} is already in the list` : "";
 }
 
-mastersRouter.post("/:table", requirePermission("masters.create"), forbidViewerWrite, async (req: AuthedRequest, res) => {
+mastersRouter.post("/:table", allow("create"), forbidViewerWrite, async (req: AuthedRequest, res) => {
   const table = tableParam(req);
   if (!mastersRepo.known(table)) return fail(res, 404, "Unknown master table", "NOT_FOUND");
   const problem = await duplicate(table, req.body?.name ?? "");
@@ -45,7 +54,7 @@ mastersRouter.post("/:table", requirePermission("masters.create"), forbidViewerW
   return ok(res, created, "Created", 201);
 });
 
-mastersRouter.post("/:table/:id/image", requirePermission("masters.edit"), upload.single("file"), async (req: AuthedRequest, res) => {
+mastersRouter.post("/:table/:id/image", allow("edit"), upload.single("file"), async (req: AuthedRequest, res) => {
   if (req.params.table !== "products") return fail(res, 400, "Images are only supported on products", "BAD_REQUEST");
   if (!req.file) return fail(res, 400, "File is required", "VALIDATION_ERROR");
   assertImage(req.file);
@@ -59,7 +68,7 @@ mastersRouter.post("/:table/:id/image", requirePermission("masters.edit"), uploa
   return ok(res, updated, "Image uploaded");
 });
 
-mastersRouter.patch("/:table/:id", requirePermission("masters.edit"), forbidViewerWrite, async (req: AuthedRequest, res) => {
+mastersRouter.patch("/:table/:id", allow("edit"), forbidViewerWrite, async (req: AuthedRequest, res) => {
   const table = tableParam(req);
   if (!mastersRepo.known(table)) return fail(res, 404, "Unknown master table", "NOT_FOUND");
   const problem = await duplicate(table, req.body?.name, req.params.id);
@@ -76,7 +85,7 @@ mastersRouter.patch("/:table/:id", requirePermission("masters.edit"), forbidView
   return ok(res, updated, "Updated");
 });
 
-mastersRouter.delete("/:table/:id", requirePermission("masters.delete"), forbidViewerWrite, async (req: AuthedRequest, res) => {
+mastersRouter.delete("/:table/:id", allow("delete"), forbidViewerWrite, async (req: AuthedRequest, res) => {
   const table = tableParam(req);
   if (!mastersRepo.known(table)) return fail(res, 404, "Unknown master table", "NOT_FOUND");
   const okDel = await mastersRepo.remove(table, req.params.id);

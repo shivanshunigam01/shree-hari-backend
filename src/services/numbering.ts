@@ -17,7 +17,7 @@ const write = (pattern: string, n: number, year: string) => pattern.replace("{no
 async function takenBy(kind: Sequence, value: string, year: string, exceptId?: string): Promise<string | null> {
   if (kind === "proforma") {
     const row = await proformasRepo.findByNumber(value, { exceptId, year });
-    return row ? `the proforma for ${row.consignee_name || "another buyer"}` : null;
+    return row ? "another proforma" : null; // Not whose it is: it may belong to another user.
   }
   const row = await applicationsRepo.findByNumber(kind === "invoice" ? "invoice_no" : "inr_invoice_no", value, { exceptId, year });
   return row ? `application ${row.app_no}` : null;

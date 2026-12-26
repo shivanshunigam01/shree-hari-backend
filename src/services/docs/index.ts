@@ -10,7 +10,6 @@ export const isSheetKind = (kind: string): kind is SheetKind => (SHEET_KINDS as 
 export async function sheetPdf(app: any, kind: SheetKind, opts: { containerIndex?: number } = {}): Promise<Buffer> {
   const { workbook, regions } = await buildWorkbook(app, await companyProfile(), false, kind === "proforma");
   if (kind === "vgm") return renderRegions(workbook, opts.containerIndex == null ? regions.vgm : [regions.vgm[opts.containerIndex] ?? regions.vgm[0]]);
-  if (kind === "packing_list") return renderRegions(workbook, [regions.packing_list, ...(regions.packing_breakdown ? [regions.packing_breakdown] : [])]);
   return renderRegions(workbook, [regions[kind]]);
 }
 

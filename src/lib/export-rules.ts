@@ -69,7 +69,7 @@ export function computeTotals(body: any) {
     total_net_weight: calc.net,
     total_gross_weight: calc.gross,
     fx_amount: calc.usdTotal,
-    inr_amount: calc.ex ? round(calc.inrTotal) : Number(body.inr_amount) || 0,
+    inr_amount: calc.ex ? round(calc.inrGrandTotal) : Number(body.inr_amount) || 0,
     containers,
   };
 }

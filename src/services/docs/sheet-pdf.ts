@@ -73,6 +73,9 @@ function drawRegion(doc: PDFKit.PDFDocument, ws: ExcelJS.Worksheet, region: Regi
   for (const [first, last] of pages) {
     const here = <T extends { row: number }>(list: T[]) => list.filter((b) => b.row >= first && b.row <= last);
     doc.addPage({ size: "A4", margin: 0 });
+    // Positions are in sheet points, which go past the paper's own height before scaling. Without this the library
+    // takes that for a full page and puts each further line on a page of its own.
+    doc.page.maxY = () => Infinity;
     doc.save();
     doc.translate(MARGIN + (pageW - geo.width * scale) / 2, MARGIN).scale(scale);
     doc.translate(0, -geo.rowTop(first));

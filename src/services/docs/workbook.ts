@@ -4,15 +4,16 @@ import ExcelJS from "exceljs";
 import { COMPANY_DEFAULTS } from "../../constants/company.js";
 import { destIsNepalBhutan, indianMoneyWords } from "../../lib/export-rules.js";
 import { moneyWords } from "../pdf/common.js";
-import { containerVgm, invoiceCalc, packingLine, round } from "./calc.js";
+import { containerLoads, containerVgm, invoiceCalc, packingLine, round } from "./calc.js";
 import { loadPhotos, setRuns } from "./proforma.js";
 
 /**
  * Builds the company's export workbook (USD + INR invoice, packing list, annexure, VGM, proforma) for one application.
- * Layout, borders, fonts and images come from assets/templates/export-documents.xlsx. Rows that repeat
+ * Layout, borders, fonts and images come from assets/templates/export-documents.xlsx, and the two invoices' from
+ * invoice.xlsx, which follows the company's EXP 131. Rows that repeat
  * (items, containers, bills) are copied as often as needed, and the formulas are written to match.
  */
-const TEMPLATE = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../assets/templates/export-documents.xlsx");
+const TEMPLATES = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../assets/templates");
 
 export const SHEETS = { invoice: "INVOICE ", packing: "PACKING LIST ", annexure: "ANNEXURE", vgm: "VGM", proforma: "PI" } as const;
 export type Region = { sheet: string; from: string; to: string; firstRow?: number; lastRow: number };
@@ -30,13 +31,17 @@ export type BuiltWorkbook = {
   totals: { usd: number; inr: number; packages: number; net: number; gross: number };
 };
 
-let templatePromise: Promise<ExcelJS.Workbook> | null = null;
-function template() {
-  templatePromise ??= new ExcelJS.Workbook().xlsx.readFile(TEMPLATE).catch((e) => {
-    templatePromise = null;
-    throw e;
-  });
-  return templatePromise;
+const templates = new Map<string, Promise<ExcelJS.Workbook>>();
+function template(file: string) {
+  let loading = templates.get(file);
+  if (!loading) {
+    loading = new ExcelJS.Workbook().xlsx.readFile(path.join(TEMPLATES, file)).catch((e) => {
+      templates.delete(file);
+      throw e;
+    });
+    templates.set(file, loading);
+  }
+  return loading;
 }
 
 const num = (v: unknown) => Number(v) || 0;
@@ -92,7 +97,7 @@ class SheetCopy {
   ws: ExcelJS.Worksheet;
   fields: Field[] = [];
   listRows: ListRow[] = [];
-  constructor(wb: ExcelJS.Workbook, private images: Map<string, number>, private src: ExcelJS.Worksheet, name: string, private plan: number[], lastCol: number) {
+  constructor(wb: ExcelJS.Workbook, private images: Map<string, number>, private src: ExcelJS.Worksheet, name: string, private plan: number[], lastCol: number, pictureSrc = src) {
     this.ws = wb.addWorksheet(name, {
       pageSetup: { paperSize: 9, orientation: "portrait", fitToPage: true, fitToWidth: 1, fitToHeight: 0, horizontalCentered: true, margins: { left: 0.3, right: 0.3, top: 0.3, bottom: 0.3, header: 0, footer: 0 } },
       views: [{ showGridLines: false }],
@@ -118,13 +123,19 @@ class SheetCopy {
         (this.ws as any).mergeCellsWithoutStyle(`${a.col}${i + 1}:${b.col}${i + 1 + span}`);
       });
     }
-    for (const img of src.getImages()) {
+    const pictures = pictureSrc.getImages();
+    const letterheads = new Set(pictures.filter((p) => (p.range.tl as any).nativeRow === 0).map((p) => p.imageId));
+    for (const img of pictures) {
       const tl = img.range.tl as any;
       if (tl.nativeCol >= lastCol) continue;
+      // The template repeats the letterhead under the INR invoice. The strip under the USD invoice belongs there.
+      const repeated = tl.nativeRow > 0 && letterheads.has(img.imageId);
+      const picture = repeated ? pictures.find((p) => (p.range.tl as any).nativeRow === tl.nativeRow && !letterheads.has(p.imageId)) : img;
+      if (!picture) continue;
       const at = plan.indexOf(tl.nativeRow + 1);
-      const media = src.workbook.getImage(Number(img.imageId));
+      const media = pictureSrc.workbook.getImage(Number(picture.imageId));
       if (at < 0 || !media) continue;
-      const key = String(img.imageId);
+      const key = String(picture.imageId);
       if (!this.images.has(key)) this.images.set(key, wb.addImage({ buffer: media.buffer as any, extension: media.extension }));
       const id = this.images.get(key)!;
       this.ws.addImage(id, { tl: { nativeCol: tl.nativeCol, nativeColOff: tl.nativeColOff, nativeRow: at, nativeRowOff: tl.nativeRowOff } as any, ext: (img.range as any).ext });
@@ -168,7 +179,7 @@ class SheetCopy {
 /** With `editing`, unfinished rows and unused charges stay visible so they can be typed into. */
 export async function buildWorkbook(raw: any, settings: Record<string, any>, editing = false, withPhotos = false): Promise<BuiltWorkbook> {
   const company: Record<string, any> = { ...COMPANY_DEFAULTS, ...settings };
-  const tpl = await template();
+  const [tpl, invTpl] = await Promise.all([template("export-documents.xlsx"), template("invoice.xlsx")]);
   const app = raw ?? {};
   const wb = new ExcelJS.Workbook();
   wb.creator = str(company.companyName);
@@ -180,7 +191,8 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   const inrRows = calc.inrRows.filter((_, i) => items.includes(calc.items[i]));
   const containers: any[] = app.containers?.length ? app.containers : [{}];
   const bills: any[] = (app.gst_bills ?? []).filter((b: any) => editing || str(b?.bill_no) || str(b?.company_name) || str(b?.gst_no));
-  const lines: any[] = (app.packing_lines ?? []).filter((p: any) => editing || str(p?.description) || num(p?.pcs)).map(packingLine);
+  // The weight calculation is for the staff. It is saved and shown on screen, but never printed or exported.
+  const lines: any[] = editing ? (app.packing_lines ?? []).map(packingLine) : [];
   const nepal = destIsNepalBhutan(app.final_destination_text);
 
   const exporter = str(app.exporter_name) || str(company.companyName);
@@ -195,13 +207,28 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   const currency = str(app.invoice_currency).toUpperCase() || "USD";
   const curLabel = currency === "USD" ? "US $ :-" : `${currency} :-`;
   const consignee = [str(app.consignee_name) || "TO ORDER", ...splitLines([app.consignee_address, app.consignee_phone && `TEL: ${app.consignee_phone}`, app.consignee_email && `EMAIL: ${app.consignee_email}`, app.consignee_tax_id && `TAX ID: ${app.consignee_tax_id}`].filter(Boolean).join("\n"), 46, 2)];
-  const notify = [str(app.notify_name), ...splitLines([app.notify_address, app.notify_phone && `TEL: ${app.notify_phone}`, app.notify_party, app.second_notify].filter(Boolean).join("\n"), 52, 2)].filter(Boolean);
+  const notify = [str(app.notify_name), ...splitLines([app.notify_address, app.notify_phone && `TEL: ${app.notify_phone}`, app.notify_party].filter(Boolean).join("\n"), 52, 2)].filter(Boolean);
   // Further consignees and notify parties get two rows each: the name, then the address and phone.
   const parties = (list: any): any[] => (Array.isArray(list) ? list : []).filter((p) => editing || str(p?.name));
   const moreConsignees = parties(app.other_consignees);
   const moreNotify = parties(app.other_notify);
-  const partyRows = 2 * Math.max(moreConsignees.length, moreNotify.length);
   const partyAddress = (p: any) => [str(p?.address).replace(/\s*,?\s*\n\s*/g, ", "), str(p?.phone) && `TEL: ${str(p.phone)}`].filter(Boolean).join(", ");
+  // Each further buyer stands under its own heading. An address row is only there when it is needed.
+  const ORDINALS = ["SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH"];
+  type BuyerRow = { text: string; heading?: boolean; list?: number; part?: "name" | "address" };
+  const secondNotify = str(app.second_notify);
+  const buyerRows: BuyerRow[] = [];
+  const buyerHeading = () => buyerRows.push({ text: `${ORDINALS[buyerRows.filter((r) => r.heading).length] ?? "OTHER"} BUYER :-`, heading: true });
+  if (secondNotify) {
+    buyerHeading();
+    buyerRows.push({ text: secondNotify });
+  }
+  moreNotify.forEach((p, i) => {
+    buyerHeading();
+    buyerRows.push({ text: str(p?.name), list: i, part: "name" });
+    if (editing || partyAddress(p)) buyerRows.push({ text: partyAddress(p), list: i, part: "address" });
+  });
+  const partyRows = Math.max(2 * moreConsignees.length, buyerRows.length);
   const noteLines = (note: unknown) => {
     const lines = splitLines(note, 118, 6);
     return editing ? [...lines, ...Array(Math.max(0, 2 - lines.length)).fill("")] : lines;
@@ -215,22 +242,34 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   const invNo = str(app.invoice_no);
   const invDate = docDate(app.invoice_date);
   const declaration = splitLines(str(app.declaration) || str(company.declaration), 64, 2);
-  const customRodtep = str(app.rodtep_text) && str(app.rodtep_text) !== COMPANY_DEFAULTS.rodtepText ? splitLines(app.rodtep_text, 115, 2) : null;
+  const rodtep = splitLines(str(app.rodtep_text) || COMPANY_DEFAULTS.rodtepText, 115, 2);
   const igst = nepal ? "" : str(app.igst_bond_text) || str(company.igstBondText);
   const origin = str(app.state_of_origin) || str(company.stateOfOrigin);
 
   /* ---------------------------------------------------------------- INVOICE */
   const N = items.length;
   const C = containers.length;
-  const pad = Math.max(0, 4 - N);
-  const charges = editing ? calc.allCharges.filter((c) => c.usd || c.included || c.key === "loading_charge" || nepal) : calc.charges;
-  const chargeRows = Math.max(2, charges.length);
-  const invPlan = [...range(1, 12), ...times(12, partyRows), ...range(13, 18), ...times(19, C), 20, 21, 22, ...times(23, N), ...times(25, pad), calc.included || editing ? 27 : 28, 28, ...times(30, chargeRows), 31, 32, ...times(35, noteRows(invoiceNote)), ...range(33, 47)];
-  const inv = new SheetCopy(wb, images, tpl.getWorksheet(SHEETS.invoice)!, SHEETS.invoice, invPlan, 23);
+  // The products of a container stand together, followed by a row with that container's total and an empty row.
+  const { loads, loose } = containerLoads(items, C);
+  type GoodsRow = { item: number } | { load: (typeof loads)[number] } | null;
+  const goodsRows: GoodsRow[] = [...loads.flatMap((load): GoodsRow[] => [...load.rows.map((item) => ({ item })), { load }, null]), ...loose.map((item) => ({ item }))];
+  if (goodsRows.length && !goodsRows[goodsRows.length - 1]) goodsRows.pop();
+  const itemOrder = goodsRows.flatMap((r) => (r && "item" in r ? [r.item] : []));
+  const charges = editing ? calc.allCharges.filter((c) => c.usd || c.inrUsd || c.included || (/^(loading|other)_charge$/.test(c.key) ? c.usdOn || c.inrOn : nepal)) : calc.charges;
+  // Copies of a product row: one for the rupee value and one for the tax on it.
+  const igstRows = calc.igst || calc.inrIgst ? 2 : 0;
+  const showIncluded = calc.included > 0 || editing;
+  // Empty rows keep the table of a short invoice at its usual height.
+  const pad = Math.max(0, 8 - goodsRows.length - (showIncluded ? 1 : 0) - charges.length - igstRows);
+  const goodsPlan = goodsRows.map((r) => (!r ? 26 : "load" in r ? 24 : 23));
+  const rodtepRows = (first: number) => range(first, first + rodtep.length - 1);
+  const invPlan = [...range(1, 12), ...times(12, partyRows), ...range(13, 18), ...times(19, C), 20, 21, 22, ...goodsPlan, ...times(25, pad), ...(showIncluded ? [27] : []), ...times(30, charges.length), ...times(23, igstRows), 31, 32, ...times(35, noteRows(invoiceNote)), ...rodtepRows(33), ...range(35, 47)];
+  const inv = new SheetCopy(wb, images, invTpl.getWorksheet(SHEETS.invoice)!, SHEETS.invoice, invPlan, 23, tpl.getWorksheet(SHEETS.invoice)!);
+  const rateFmt = (n: number) => (Number.isInteger(n) ? "0" : Math.abs(n * 100 - Math.round(n * 100)) > 1e-6 ? "0.000" : "0.00");
   const cents = Math.abs(calc.usdTotal - Math.round(calc.usdTotal)) > 0.004 || items.some((it) => !Number.isInteger(it.amount));
   const money = cents ? "0.00" : "0";
 
-  splitLines(exporterAddress, 46, 4).forEach((line, i) => {
+  splitLines(exporterAddress, 46, 5).forEach((line, i) => {
     inv.set(`A${5 + i}`, line);
     inv.set(`L${5 + i}`, line);
   });
@@ -247,8 +286,8 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   for (const c of ["I", "T"]) {
     inv.set(`${c}6`, ids.iec);
     inv.set(`${c}7`, ids.gst);
-    inv.set(`${c}8`, ids.bin);
-    inv.set(`${c}9`, ids.aeo);
+    inv.set(`${c}8`, ids.aeo);
+    inv.set(`${c}9`, ids.bin);
   }
   consignee.forEach((line, i) => {
     inv.set(`A${11 + i}`, line);
@@ -265,7 +304,6 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   link(low("L15"), low("A15"), str(app.port_loading_text));
   inv.set(low("C15"), str(app.port_discharge_text));
   link(low("N15"), low("C15"), str(app.port_discharge_text));
-  inv.set(low("P15"), str(app.gateway_port));
   inv.set(low("H14"), str(app.payment_terms));
   inv.set(low("S14"), str(app.inr_payment_terms) || str(app.payment_terms));
   inv.set(low("H15"), str(app.export_terms));
@@ -280,6 +318,7 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   link(low("S17"), low("H17"), products);
   containers.forEach((c, i) => {
     const r = inv.row(19, i);
+    if (i) inv.ws.getRow(r).height = 24;
     const vals: [string, string, string][] = [
       ["A", "L", str(c.container_no)],
       ["C", "N", str(c.line_seal_no)],
@@ -302,10 +341,13 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   const totalRow = inv.row(32);
   const chargeAt = (i: number) => inv.row(30, i);
   const includedRefs = charges.flatMap((c, i) => (c.included && calc.included ? [`$W$${chargeAt(i)}`] : []));
-  const itemRef = (col: string, i: number) => `${col}${inv.row(23, i)}`;
+  const invRow = (i: number) => inv.row(23, itemOrder.indexOf(i));
+  const invLoadRow = (container: number) => inv.row(24, loads.findIndex((l) => l.container === container));
+  const itemRef = (col: string, i: number) => `${col}${invRow(i)}`;
   const goodsRef = N ? `SUM($J$${inv.row(23, 0)}:$J$${inv.row(23, N - 1)})` : "0";
+  const amountFmt = (n: number) => (Math.abs(n - Math.round(n)) > 0.004 ? "0.00" : "0");
   items.forEach((it, i) => {
-    const r = inv.row(23, i);
+    const r = invRow(i);
     const row = inrRows[i];
     const desc = [str(it.description), str(it.brand_name) && `BRAND: ${str(it.brand_name)}`, str(it.dimensions).replace(/\s*\n\s*/g, " ")].filter(Boolean).join(" - ");
     inv.set(`C${r}`, desc);
@@ -324,7 +366,7 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     }
     const rate = num(it.rate);
     if (qty && rate) {
-      inv.set(`I${r}`, rate, Math.abs(rate * 100 - Math.round(rate * 100)) > 1e-6 ? "0.000" : "0.00");
+      inv.set(`I${r}`, rate, rateFmt(rate));
       inv.formula(`J${r}`, `I${r}*G${r}`, it.amount, money);
     } else inv.set(`J${r}`, it.amount || null, money);
 
@@ -342,33 +384,79 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
       inv.set(`W${r}`, row.usdAmount);
       if (calc.ex) inv.formula(`V${r}`, `W${r}*L${r}`, row.inrAmount);
     }
+    inv.ws.getCell(`T${r}`).numFmt = rateFmt(row.usdRate);
+    inv.ws.getCell(`U${r}`).numFmt = Math.abs(row.inrRate * 10 - Math.round(row.inrRate * 10)) > 1e-6 ? "0.00" : "0.0";
+    inv.ws.getCell(`W${r}`).numFmt = amountFmt(row.usdAmount);
   });
+  for (const load of loads) {
+    const r = invLoadRow(load.container);
+    const no = str(containers[load.container]?.container_no);
+    inv.formula(`B${r}`, `SUM(B${r - load.rows.length}:B${r - 1})`, load.packages);
+    for (const c of ["C", "N"]) {
+      if (no) link(`${c}${r}`, `A${inv.row(19, load.container)}`, no);
+      else inv.set(`${c}${r}`, `CONTAINER ${load.container + 1}`);
+    }
+  }
   if (calc.included) {
     const text = calc.charges.filter((c) => c.included).map((c) => `${c.label}: ${c.usd} ${currency}`).join(", ");
     inv.set(`C${inv.row(27)}`, `THIS VALUE ALREADY ADD IN PRODUCTS ${str(app.export_terms) || "CIF"} PRICE\n${text}`);
   }
   charges.forEach((c, i) => {
     const r = chargeAt(i);
-    if (!c.included) {
+    if (!c.included && (c.usd || (editing && c.usdOn))) {
       inv.set(`C${r}`, c.label);
       inv.set(`J${r}`, c.usd || null, Number.isInteger(c.usd) ? money : "0.00");
     }
-    inv.set(`U${r}`, c.label);
-    if (c.included) inv.set(`W${r}`, c.usd || null);
-    else if (c.usd) inv.formula(`W${r}`, `J${r}`, c.usd);
-    if (calc.ex && N && c.usd) inv.formula(`V${r}`, `W${r}*${itemRef("$L$", 0)}`, c.usd * calc.ex);
+    if (c.inrUsd || (editing && c.inrOn)) inv.set(`U${r}`, c.label);
+    if (c.included || c.inrKey) inv.set(`W${r}`, c.inrUsd || null, Number.isInteger(c.inrUsd) ? undefined : "0.00");
+    else if (c.inrUsd) inv.formula(`W${r}`, `J${r}`, c.inrUsd);
+    if (calc.ex && N && c.inrUsd) inv.formula(`V${r}`, `W${r}*${itemRef("$L$", 0)}`, c.inrUsd * calc.ex);
   });
   const pcsRow = inv.row(31);
-  for (const c of ["B", "M"]) inv.formula(`${c}${pcsRow}`, `SUM(${c}${sumFrom}:${c}${pcsRow - 1})`, calc.packages);
+  // Adds the container totals, so that nothing is counted twice.
+  inv.formula(`B${pcsRow}`, loads.length ? [...loads.map((l) => `B${invLoadRow(l.container)}`), ...loose.map((i) => itemRef("B", i))].join("+") : `SUM(B${sumFrom}:B${pcsRow - 1})`, calc.packages);
+  inv.formula(`M${pcsRow}`, `SUM(M${sumFrom}:M${pcsRow - 1})`, calc.packages);
+  const quantity = items.reduce((s, it) => s + num(it.quantity), 0);
+  if (quantity) inv.formula(`R${pcsRow}`, `SUM(R${sumFrom}:R${pcsRow - 1})`, quantity);
+  if (igstRows) {
+    const first = inv.row(23, N);
+    const rate = N ? itemRef("$L$", 0) : String(calc.ex);
+    const lines = (col: string, igst: typeof calc.igst, usdRef: string, inrRef: string, usd: number) => {
+      if (!igst) return;
+      if (currency !== "INR") inv.formula(`${col}${first}`, `ROUND(${usdRef},3)&" ${currency} X "&${rate}&" = "&ROUND(${inrRef},2)&" INR"`, `${round(usd, 3)} ${currency} X ${calc.ex} = ${igst.base} INR`);
+      inv.formula(`${col}${first + 1}`, `ROUND(${inrRef},2)&" INR X ${igst.percent}% IGST = "&ROUND(ROUND(${inrRef},2)*${igst.percent}/100,2)&" INR IGST"`, `${igst.base} INR X ${igst.percent}% IGST = ${igst.tax} INR IGST`);
+      for (const r of [first, first + 1]) {
+        const cell = inv.ws.getCell(`${col}${r}`);
+        cell.font = { ...cell.font, size: 10, bold: true };
+      }
+    };
+    const inrGoods = `SUM(V${sumFrom}:V${pcsRow - 1})`;
+    lines("C", calc.igst, `J${totalRow}`, `J${totalRow}*${rate}`, calc.usdTotal);
+    lines("N", calc.inrIgst, `W${totalRow}`, inrGoods, calc.inrUsdTotal);
+    if (calc.inrIgst) {
+      // Sits inside the range of the rupee total, so the total includes the tax.
+      inv.set(`U${pcsRow}`, "IGST");
+      inv.formula(`V${pcsRow}`, `ROUND(ROUND(${inrGoods},2)*${calc.inrIgst.percent}/100,2)`, calc.inrIgst.tax, "0.00");
+      for (const c of ["U", "V"]) {
+        const cell = inv.ws.getCell(`${c}${pcsRow}`);
+        cell.font = { ...cell.font, bold: c === "U" };
+        cell.alignment = { ...cell.alignment, horizontal: "center" };
+      }
+    }
+  }
   inv.formula(`J${totalRow}`, `SUM(J${sumFrom}:J${totalRow - 1})`, calc.usdTotal, money);
-  inv.formula(`V${totalRow}`, `SUM(V${sumFrom}:V${totalRow - 1})`, calc.inrTotal);
-  inv.formula(`W${totalRow}`, `SUM(W${sumFrom}:W${totalRow - 1})`, calc.inrUsdTotal);
+  inv.formula(`V${totalRow}`, `SUM(V${sumFrom}:V${totalRow - 1})`, calc.inrGrandTotal);
+  inv.formula(`W${totalRow}`, `SUM(W${sumFrom}:W${totalRow - 1})`, calc.inrUsdTotal, amountFmt(calc.inrUsdTotal));
   const inWords = str(app.amount_in_words) || (currency === "INR" ? rupeeWords(calc.usdTotal) : words(calc.usdTotal, currency));
   inv.set(`A${totalRow}`, curLabel);
   inv.set(`L${totalRow}`, curLabel);
   inv.set(`I${totalRow}`, currency);
   inv.set(`B${totalRow}`, inWords);
-  link(`M${totalRow}`, `B${totalRow}`, inWords);
+  // With its own charges or typed rates the INR invoice has another total, so its words cannot follow the USD invoice.
+  const ownTotal = calc.charges.some((c) => c.inrUsd !== c.usd) || inrRows.some((r) => r.manual);
+  const shown = Math.round(calc.inrUsdTotal);
+  if (ownTotal && !str(app.amount_in_words)) inv.set(`N${totalRow}`, currency === "INR" ? rupeeWords(shown) : words(shown, currency));
+  else link(`N${totalRow}`, `B${totalRow}`, inWords);
 
   const setParties = (s: SheetCopy, first: number, buyers: string[]) => {
     moreConsignees.forEach((p, i) => buyers.forEach((c) => {
@@ -388,51 +476,67 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
       });
   };
   setParties(inv, 14, ["A", "L"]);
-  moreNotify.forEach((p, i) =>
-    [str(p?.name), partyAddress(p)].forEach((text, n) => {
-      const r = 14 + 2 * i + n;
-      inv.set(`F${r}`, text);
-      link(`Q${r}`, `F${r}`, text);
-    }),
-  );
+  const boldHeading = (s: SheetCopy, ref: string, row: BuyerRow) => {
+    const cell = s.ws.getCell(ref);
+    if (row.heading) cell.font = { ...cell.font, bold: true };
+  };
+  buyerRows.forEach((row, n) => {
+    const r = 14 + n;
+    inv.set(`F${r}`, row.text);
+    link(`Q${r}`, `F${r}`, row.text);
+    for (const c of ["F", "Q"]) boldHeading(inv, `${c}${r}`, row);
+  });
   setNote(inv, totalRow + 1, ["A", "L"], invoiceNote);
 
   // `notes` is the number of note rows above, which are copies of the same template row as the bond line.
-  const closing = (s: SheetCopy, cols: string[], first: number, sellerCol: Record<string, string>, notes: number) => {
+  const closing = (s: SheetCopy, cols: string[], first: number, sellerCol: Record<string, string>, notes: number, lut: Record<string, boolean>) => {
     for (const c of cols) {
-      if (customRodtep) [0, 1].forEach((i) => s.set(`${c}${s.row(first + i)}`, customRodtep[i]));
+      rodtep.forEach((line, i) => s.set(`${c}${s.row(first + i)}`, line));
       s.set(`${c}${s.row(first + 2, notes)}`, igst);
-      s.set(`${c}${s.row(first + 3)}`, ids.lut && `LUT NO :${ids.lut}`);
+      s.set(`${c}${s.row(first + 3)}`, lut[c] && ids.lut ? `LUT NO :${ids.lut}` : null);
       s.set(`${sellerCol[c]}${s.row(first + 3)}`, exporter);
       s.set(`${c}${s.row(first + 5)}`, `State of Origin ${origin}`);
       [0, 1].forEach((i) => s.set(`${c}${s.row(first + 7 + i)}`, declaration[i]));
     }
   };
-  closing(inv, ["A", "L"], 33, { A: "G", L: "R" }, noteRows(invoiceNote));
+  // The LUT is for export without paying IGST, so an invoice that charges IGST does not name it.
+  const lutOn = { A: !calc.igst, L: !calc.inrIgst };
+  closing(inv, ["A", "L"], 33, { A: "G", L: "R" }, noteRows(invoiceNote), lutOn);
   inv.ws.pageSetup.printArea = `A1:J${invPlan.length}&&L1:W${invPlan.length}`;
 
   const bindHeader = (s: SheetCopy, c: { seller: string; buyer: string; value: string; discharge: string; terms: string; first: number; aeo?: boolean; inr?: boolean }) => {
     const r = c.first;
     s.bind(`${c.seller}4`, "exporter_name", "Exporter name");
-    s.bind(`${c.seller}5`, "exporter_address", "Exporter address", "area", undefined, `${c.seller}8`);
+    s.bind(`${c.seller}5`, "exporter_address", "Exporter address", "area", undefined, `${c.seller}${c.aeo ? 9 : 8}`);
     s.bind(`${c.value}4`, c.inr ? "inr_invoice_no" : "invoice_no", c.inr ? "INR invoice number" : "Invoice number");
     s.bind(`${c.value}5`, c.inr ? "inr_invoice_date" : "invoice_date", c.inr ? "INR invoice date" : "Invoice date", "date");
     s.bind(`${c.value}6`, "iec_no", "IEC number");
     s.bind(`${c.value}7`, "gst_no", "GST number");
-    s.bind(`${c.value}8`, "bin_no", "BIN number");
-    if (c.aeo) s.bind(`${c.value}9`, "aeo_no", "AEO number");
+    s.bind(`${c.value}${c.aeo ? 9 : 8}`, "bin_no", "BIN number");
+    if (c.aeo) s.bind(`${c.value}8`, "aeo_no", "AEO number");
     s.bind(`${c.seller}${r}`, "consignee_name", "Consignee", "text", "consignee");
     s.bind(`${c.seller}${r + 1}`, "consignee_address", "Consignee address", "area", undefined, `${c.seller}${r + 2}`);
     s.bind(`${c.buyer}${r}`, "notify_name", "Notify buyer", "text", "notify");
     s.bind(`${c.buyer}${r + 1}`, "notify_address", "Notify buyer address", "area", undefined, `${c.buyer}${r + 2}`);
-    const party = (list: string, i: number, col: string, label: string) => {
+    const partyParts = (list: string, i: number, p: any, label: string): (string | FieldPart)[] => [
+      { path: `${list}.${i}.address`, label: `${label} address`, kind: "text", text: str(p?.address).replace(/\s*,?\s*\n\s*/g, ", ") },
+      "  TEL: ",
+      { path: `${list}.${i}.phone`, label: `${label} phone`, kind: "text", text: str(p?.phone) },
+    ];
+    moreConsignees.forEach((p, i) => {
       const at = r + 3 + 2 * i;
-      s.listRow(at + (list === "other_notify" ? 1 : 0), list, i);
-      s.bind(`${col}${at}`, `${list}.${i}.name`, label, "text", list);
-      s.bindParts(`${col}${at + 1}`, [{ path: `${list}.${i}.address`, label: `${label} address`, kind: "text", text: str((list === "other_notify" ? moreNotify : moreConsignees)[i]?.address).replace(/\s*,?\s*\n\s*/g, ", ") }, "  TEL: ", { path: `${list}.${i}.phone`, label: `${label} phone`, kind: "text", text: str((list === "other_notify" ? moreNotify : moreConsignees)[i]?.phone) }]);
-    };
-    moreConsignees.forEach((_, i) => party("other_consignees", i, c.seller, "Other consignee"));
-    moreNotify.forEach((_, i) => party("other_notify", i, c.buyer, "Other notify party"));
+      s.listRow(at, "other_consignees", i);
+      s.bind(`${c.seller}${at}`, `other_consignees.${i}.name`, "Other consignee", "text", "other_consignees");
+      s.bindParts(`${c.seller}${at + 1}`, partyParts("other_consignees", i, p, "Other consignee"));
+    });
+    buyerRows.forEach((row, n) => {
+      const at = r + 3 + n;
+      if (row.heading) return;
+      if (row.list == null) return s.bind(`${c.buyer}${at}`, "second_notify", "Second notify party");
+      if (row.part === "address") return s.bindParts(`${c.buyer}${at}`, partyParts("other_notify", row.list, moreNotify[row.list], "Other notify party"));
+      s.listRow(at, "other_notify", row.list);
+      s.bind(`${c.buyer}${at}`, `other_notify.${row.list}.name`, "Other notify party", "text", "other_notify");
+    });
     const d = r + partyRows;
     s.bind(`${c.terms}${d + 3}`, c.inr ? "inr_payment_terms" : "payment_terms", c.inr ? "Payment terms for the INR invoice" : "Payment terms");
     s.bind(`${c.terms}${d + 4}`, "export_terms", "Export terms", "text", "export_terms");
@@ -443,9 +547,9 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     s.bind(`${c.seller}${d + 6}`, "country_origin", "Country of origin");
     s.bind(`${c.discharge}${d + 6}`, "final_destination_text", "Final destination", "text", "country");
   };
-  const bindClosing = (s: SheetCopy, col: string, first: number, notes: number) => {
+  const bindClosing = (s: SheetCopy, col: string, first: number, notes: number, lut: boolean) => {
     if (!nepal) s.bind(`${col}${s.row(first + 2, notes)}`, "igst_bond_text", "IGST bond text");
-    s.bindParts(`${col}${s.row(first + 3)}`, ["LUT NO :", { path: "lut_no", label: "LUT number", kind: "text", text: ids.lut }]);
+    if (lut) s.bindParts(`${col}${s.row(first + 3)}`, ["LUT NO :", { path: "lut_no", label: "LUT number", kind: "text", text: ids.lut }]);
     s.bindParts(`${col}${s.row(first + 5)}`, ["State of Origin ", { path: "state_of_origin", label: "State of origin and district", kind: "text", text: origin }]);
     s.bind(`${col}${s.row(first + 7)}`, "declaration", "Declaration", "area", undefined, `${col}${s.row(first + 8)}`);
   };
@@ -469,11 +573,10 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   };
   bindHeader(inv, { seller: "A", buyer: "F", value: "I", discharge: "C", terms: "H", first: 11, aeo: true });
   bindHeader(inv, { seller: "L", buyer: "Q", value: "T", discharge: "N", terms: "S", first: 11, aeo: true, inr: true });
-  inv.bind(low("P15"), "gateway_port", "Gateway port", "text", "port_loading");
   bindContainers(inv, 19, ["A", "C", "E", "H"]);
   bindContainers(inv, 19, ["L", "N", "P", "S"]);
   items.forEach((_, i) => {
-    const r = inv.row(23, i);
+    const r = invRow(i);
     inv.listRow(r, "items", i);
     bindItem(inv, r, i, ["B", "C", "G", "H"]);
     bindItem(inv, r, i, ["M", "N", "R", "S"]);
@@ -491,20 +594,28 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
       ` ${currency}`,
     ]);
   }
-  charges.forEach((c, i) => inv.bind(`${c.included ? "W" : "J"}${chargeAt(i)}`, c.key, `${c.label.toLowerCase()}${c.included ? " included in the price" : ""}`, "number"));
+  charges.forEach((c, i) => {
+    if (c.included || c.usdOn) inv.bind(`${c.included ? "W" : "J"}${chargeAt(i)}`, c.key, `${c.label.toLowerCase()}${c.included ? " included in the price" : ""}`, "number");
+    if (c.inrKey && c.inrOn) inv.bind(`W${chargeAt(i)}`, c.inrKey, `${c.label.toLowerCase()} on the INR invoice`, "number");
+  });
   inv.bind(`I${totalRow}`, "invoice_currency", "Currency", "text", "currency");
-  for (const c of ["B", "M"]) inv.bind(`${c}${totalRow}`, "amount_in_words", "Amount in words (leave empty to write it automatically)");
+  for (const c of ["B", "N"]) inv.bind(`${c}${totalRow}`, "amount_in_words", "Amount in words (leave empty to write it automatically)");
   for (const c of ["A", "L"]) bindNote(inv, c, totalRow + 1, invoiceNote, "invoice_note", "Note on the invoices");
-  for (const c of ["A", "L"]) bindClosing(inv, c, 33, noteRows(invoiceNote));
+  for (const c of ["A", "L"] as const) bindClosing(inv, c, 33, noteRows(invoiceNote), lutOn[c]);
 
   const INV = `'${SHEETS.invoice}'!`;
   const fromInv = (s: SheetCopy, to: string, from: string, value: string | number) => s.formula(to, `IF(${INV}${from}="","",${INV}${from})`, value);
 
   /* ----------------------------------------------------------- PACKING LIST */
-  const slots = Math.max(6, N + 1, lines.length);
-  const packPlan = [...range(1, 11), ...times(11, partyRows), ...range(12, 17), ...times(18, C), 19, 20, 21, ...times(22, N), ...times(24, slots - N - 1), 27, 28, ...times(31, noteRows(packingNote)), ...range(29, 43)];
-  const pack = new SheetCopy(wb, images, tpl.getWorksheet(SHEETS.packing)!, SHEETS.packing, packPlan, 21);
+  const slots = Math.max(6, goodsRows.length + 1, lines.length);
+  const packPlan = [...range(1, 11), ...times(11, partyRows), ...range(12, 17), ...times(18, C), 19, 20, 21, ...times(22, goodsRows.length), ...times(24, slots - goodsRows.length - 1), 27, 28, ...times(31, noteRows(packingNote)), ...rodtepRows(29), ...range(31, 43)];
+  const pack = new SheetCopy(wb, images, tpl.getWorksheet(SHEETS.packing)!, SHEETS.packing, packPlan, editing ? 21 : 10);
   const firstSlot = pack.row(21);
+  const itemRow = (i: number) => pack.row(22, goodsRows.findIndex((r) => r && "item" in r && r.item === i));
+  const loadRow = (container: number) => {
+    const at = goodsRows.findIndex((r) => r && "load" in r && r.load.container === container);
+    return at < 0 ? null : pack.row(22, at);
+  };
   pack.set("A4", exporter);
   splitLines(exporterAddress, 46, 4).forEach((line, i) => pack.set(`A${5 + i}`, line));
   fromInv(pack, "H4", "I4", invNo);
@@ -532,8 +643,8 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   });
   pack.set(`E${pack.row(20)}`, products.toUpperCase());
   items.forEach((it, i) => {
-    const r = pack.row(22, i);
-    const s = inv.row(23, i);
+    const r = itemRow(i);
+    const s = invRow(i);
     const v = (ref: string) => inv.ws.getCell(ref).value as any;
     const plain = (x: any) => (x && typeof x === "object" && "result" in x ? x.result : x);
     if (it.packages) pack.formula(`B${r}`, `${INV}B${s}`, it.packages);
@@ -544,8 +655,29 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     pack.set(`I${r}`, num(it.net_weight) || null, kg(num(it.net_weight)));
     pack.set(`J${r}`, num(it.gross_weight) || null, kg(num(it.gross_weight)));
   });
+  const kgFmt = (x: number) => (Number.isInteger(x) ? "0" : "0.00");
+  for (const load of loads) {
+    const r = loadRow(load.container)!;
+    const from = r - load.rows.length;
+    const s = inv.row(19, load.container);
+    const no = str(containers[load.container]?.container_no);
+    pack.set(`A${r}`, "TOTAL PCS");
+    pack.formula(`B${r}`, `SUM(B${from}:B${r - 1})`, load.packages);
+    if (no) fromInv(pack, `C${r}`, `A${s}`, no);
+    else pack.set(`C${r}`, `CONTAINER ${load.container + 1}`);
+    pack.formula(`I${r}`, `SUM(I${from}:I${r - 1})`, load.net, kgFmt(load.net));
+    pack.formula(`J${r}`, `SUM(J${from}:J${r - 1})`, load.gross, kgFmt(load.gross));
+    for (const c of ["A", "B", "C", "I", "J"]) {
+      const cell = pack.ws.getCell(`${c}${r}`);
+      cell.font = { ...cell.font, bold: true };
+      cell.alignment = { ...cell.alignment, horizontal: "center" };
+    }
+  }
+  /** Adds the container totals, so that nothing is counted twice. */
+  const packSum = (col: string, to: number) =>
+    loads.length ? [...loads.map((l) => `${col}${loadRow(l.container)}`), ...loose.map((i) => `${col}${itemRow(i)}`)].join("+") : `SUM(${col}${firstSlot}:${col}${to})`;
   const breakdownStyle = tpl.getWorksheet(SHEETS.packing)!.getRow(24);
-  for (let i = 0; i < slots; i++) {
+  for (let i = 0; editing && i < slots; i++) {
     const r = firstSlot + i;
     for (let c = colNo("L"); c <= colNo("U"); c++) pack.ws.getRow(r).getCell(c).style = structuredClone(breakdownStyle.getCell(c).style);
     if (!pack.ws.getCell(`N${r}`).isMerged) (pack.ws as any).mergeCellsWithoutStyle(`N${r}:Q${r}`);
@@ -562,10 +694,9 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   }
   const packPcs = pack.row(27);
   const packKg = pack.row(28);
-  pack.formula(`B${packPcs}`, `SUM(B${firstSlot}:B${packPcs - 1})`, calc.packages);
-  const kgFmt = (x: number) => (Number.isInteger(x) ? "0" : "0.00");
-  pack.formula(`I${packKg}`, `SUM(I${firstSlot}:I${packKg - 1})`, calc.net, kgFmt(calc.net));
-  pack.formula(`J${packKg}`, `SUM(J${firstSlot}:J${packKg - 1})`, calc.gross, kgFmt(calc.gross));
+  pack.formula(`B${packPcs}`, packSum("B", packPcs - 1), calc.packages);
+  pack.formula(`I${packKg}`, packSum("I", packKg - 1), calc.net, kgFmt(calc.net));
+  pack.formula(`J${packKg}`, packSum("J", packKg - 1), calc.gross, kgFmt(calc.gross));
   if (lines.length) {
     for (const [col, key] of [["T", "net_weight"], ["U", "gross_weight"]] as const) {
       pack.ws.getCell(`${col}${packKg}`).style = structuredClone(pack.ws.getCell(`${col}${firstSlot}`).style);
@@ -573,14 +704,24 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     }
   }
   setParties(pack, 13, ["A"]);
-  moreNotify.forEach((p, i) => [str(p?.name), partyAddress(p)].forEach((text, n) => fromInv(pack, `F${13 + 2 * i + n}`, `F${14 + 2 * i + n}`, text)));
+  buyerRows.forEach((row, n) => {
+    fromInv(pack, `F${13 + n}`, `F${14 + n}`, row.text);
+    boldHeading(pack, `F${13 + n}`, row);
+  });
   setNote(pack, packKg + 1, ["A"], packingNote);
-  closing(pack, ["A"], 29, { A: "G" }, noteRows(packingNote));
+  const packLut = !calc.igst && !calc.inrIgst;
+  closing(pack, ["A"], 29, { A: "G" }, noteRows(packingNote), { A: packLut });
   pack.ws.pageSetup.printArea = `A1:J${packPlan.length}`;
   bindHeader(pack, { seller: "A", buyer: "F", value: "H", discharge: "C", terms: "H", first: 10 });
   bindContainers(pack, 18, ["A", "C", "E", "H"]);
   items.forEach((_, i) => {
-    const r = pack.row(22, i);
+    const r = itemRow(i);
+    if (editing && C > 1) {
+      // Only on screen: which container the product goes in.
+      const at = num(items[i].container_row);
+      pack.set(`A${r}`, at >= 1 && at <= C ? `CONT. ${at}` : null);
+      pack.bind(`A${r}`, `items.${i}.container_row`, "Container of this product", "text", "item_container");
+    }
     pack.listRow(r, "items", i);
     bindItem(pack, r, i, ["B", "C", "G", "H"]);
     pack.bind(`I${r}`, `items.${i}.net_weight`, "Net weight in kg", "number");
@@ -597,12 +738,12 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     pack.bind(`S${r}`, `${path}.per_pcs_gross`, "Gross kg per piece", "number");
   });
   bindNote(pack, "A", packKg + 1, packingNote, "packing_note", "Note on the packing list");
-  bindClosing(pack, "A", 29, noteRows(packingNote));
+  bindClosing(pack, "A", 29, noteRows(packingNote), packLut);
   const PACK = `'${SHEETS.packing}'!`;
 
   /* --------------------------------------------------------------- ANNEXURE */
   const billRows = Math.max(2, bills.length);
-  const annPlan = [...range(1, 40), ...times(41, C), 42, 43, ...times(44, billRows), ...range(46, 56)];
+  const annPlan = [...range(1, 40), ...times(41, C), 42, 43, ...times(44, billRows), ...range(46, 57)];
   const ann = new SheetCopy(wb, images, tpl.getWorksheet(SHEETS.annexure)!, SHEETS.annexure, annPlan, 10);
   const jurisdiction = (str(app.commissionerate) || str(company.commissionerate)).split("/").map((s) => s.trim()).filter(Boolean);
   const [commissionerate = "", division = "", cgstRange = ""] = jurisdiction;
@@ -637,6 +778,7 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     fromInv(ann, `A${r}`, `A${s}`, str(c.container_no));
     ann.set(`C${r}`, str(c.size).replace(/\s*FT\.?$/i, "'"));
     if (C === 1) ann.formula(`D${r}`, `${INV}B${pcsRow}`, calc.packages);
+    else if (loadRow(i)) ann.formula(`D${r}`, `${PACK}B${loadRow(i)}`, loads.find((l) => l.container === i)!.packages);
     else ann.set(`D${r}`, num(c.packages) || null);
     ann.formula(`E${r}`, `IF(${PACK}C${pack.row(18, i)}="","",${PACK}C${pack.row(18, i)})`, str(c.line_seal_no));
     fromInv(ann, `G${r}`, `E${s}`, str(c.electronic_seal_no));
@@ -676,7 +818,7 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   bindContainers(ann, 41, ["A", "E", "G"]);
   containers.forEach((_, i) => {
     ann.bind(`C${ann.row(41, i)}`, `containers.${i}.size`, "Container size", "text", "container_size");
-    if (C > 1) ann.bind(`D${ann.row(41, i)}`, `containers.${i}.packages`, "Packages in this container", "number");
+    if (C > 1 && !loadRow(i)) ann.bind(`D${ann.row(41, i)}`, `containers.${i}.packages`, "Packages in this container", "number");
   });
   bills.forEach((_, i) => {
     const r = ann.row(44, i);
@@ -703,7 +845,7 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     s.set("C17", (str(c.quantity) || `1X${str(c.size)}`).toUpperCase().replace(/\s*FT\.?$/, ""));
     s.set("C18", `${num(c.csc_max_weight) || 32500} KGS`);
     if (w.total) {
-      const cargo = w.fromShipment ? `${PACK}J${packKg}` : String(w.cargo);
+      const cargo = w.fromPacking ? `${PACK}J${loadRow(i)}` : w.fromShipment ? `${PACK}J${packKg}` : String(w.cargo);
       s.formula("C19", `${cargo}&${quote(`  KGS + ${w.tare}  KGS = `)}&(${cargo}+${w.tare})&${quote("  KGS")}`, `${w.cargo}  KGS + ${w.tare}  KGS = ${w.total}  KGS`);
     }
     s.set("C20", str(c.container_type) || "NORMAL");
@@ -720,7 +862,8 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     s.bind("C17", `containers.${i}.quantity`, "Container size", "text", "container_quantity");
     s.bindParts("C18", [{ path: `containers.${i}.csc_max_weight`, label: "Maximum weight on the CSC plate", kind: "number", text: String(num(c.csc_max_weight) || 32500) }, " KGS"]);
     s.bindParts("C19", [
-      { path: `containers.${i}.gross_weight`, label: "Cargo gross weight in kg", kind: "number", text: w.cargo ? String(w.cargo) : "" },
+      // Weights from the packing list are changed there.
+      ...(w.fromPacking ? [String(w.cargo)] : [{ path: `containers.${i}.gross_weight`, label: "Cargo gross weight in kg", kind: "number" as const, text: w.cargo ? String(w.cargo) : "" }]),
       " KGS + ",
       { path: `containers.${i}.tare_weight`, label: "Container tare weight in kg", kind: "number", text: w.tare ? String(w.tare) : "" },
       ` KGS = ${w.total || ""} KGS`,
@@ -735,10 +878,13 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   /* --------------------------------------------------- PROFORMA INVOICE (PI) */
   // Same header and closing as the USD invoice, with bank details and a tall row for each product photo.
   const BLOCK = [23, 23, 23, 23, 23, 29, 23];
-  const extra = calc.charges.filter((c) => !c.included);
-  const piPlan = [...range(1, 8), 10, 11, 12, 12, 12, 12, 13, ...range(14, 18), ...times(19, C), 20, 21, 22, ...items.flatMap(() => BLOCK), ...extra.map(() => 30), 31, 32, ...range(36, 47)];
+  const extra = calc.charges.filter((c) => !c.included && c.usd);
+  // The brand logo stands under the goods: a line of text, three rows for the picture and a gap.
+  const brandLogo = str(app.brand_logo_url);
+  const BRAND = editing || brandLogo ? [23, 23, 23, 23, 23] : [];
+  const piPlan = [...range(1, 8), 10, 11, 12, 12, 12, 12, 13, ...range(14, 18), ...times(19, C), 20, 21, 22, ...items.flatMap(() => BLOCK), ...BRAND, ...extra.map(() => 30), 31, 32, ...range(36, 47)];
   const pi = new SheetCopy(wb, images, tpl.getWorksheet(SHEETS.invoice)!, SHEETS.proforma, piPlan, 10);
-  const photos = withPhotos ? await loadPhotos(items) : new Map();
+  const photos = withPhotos ? await loadPhotos([...items, { image_url: brandLogo }]) : new Map();
   const bold = (ref: string, on = true) => {
     const cell = pi.ws.getCell(ref);
     cell.font = { ...cell.font, bold: on };
@@ -807,13 +953,16 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   pi.set(`J${piHead}`, `(in ${currency})`);
 
   const blockRow = (i: number) => pi.row(23, i * 6);
+  // Products next to each other in the same container share one line, under the last of them.
+  const noteKey = (it: any) => str(it?.pi_note).replace(/\s+/g, " ").trim().toUpperCase();
+  const notePrinted = (i: number) => noteKey(items[i]) !== noteKey(items[i + 1]);
   items.forEach((it, i) => {
     const r = blockRow(i);
     [16, 15, 15, 15, 12, 15, 15].forEach((h, n) => (pi.ws.getRow(r + n).height = h));
     (pi.ws as any).mergeCellsWithoutStyle(`A${r}:B${r + 6}`);
     pi.set(`C${r + 1}`, [str(it.description), str(it.brand_name) && `BRAND: ${str(it.brand_name)}`].filter(Boolean).join(" - "));
     splitLines(it.dimensions, 50, 2).forEach((line, n) => pi.set(`C${r + 2 + n}`, line));
-    pi.set(`C${r + 5}`, str(it.pi_note));
+    pi.set(`C${r + 5}`, notePrinted(i) ? str(it.pi_note) : null);
     const q = r + 2;
     const qty = num(it.quantity);
     const rate = num(it.rate);
@@ -839,6 +988,36 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
       });
     }
   });
+  const brandRow = BRAND.length ? blockRow(items.length) : 0;
+  if (brandRow) {
+    [14, 18, 18, 18, 6].forEach((h, n) => (pi.ws.getRow(brandRow + n).height = h));
+    pi.set(`C${brandRow}`, "BRAND NAME:");
+    pi.ws.getCell(`C${brandRow}`).alignment = { horizontal: "center", vertical: "middle" };
+    for (const n of [1, 2, 3]) if (pi.ws.getCell(`C${brandRow + n}`).isMerged) pi.ws.unMergeCells(`C${brandRow + n}`);
+    (pi.ws as any).mergeCellsWithoutStyle(`C${brandRow + 1}:F${brandRow + 3}`);
+    // Merged rows lose the line on the right of the column.
+    for (const n of [1, 2, 3]) {
+      const edge = pi.ws.getCell(`F${brandRow + n}`);
+      edge.style = { ...edge.style, border: { ...edge.border, right: { style: "thin" } } };
+    }
+    const logo = photos.get(brandLogo);
+    if (logo) {
+      const widths = [3, 4, 5, 6].map((c) => Math.trunc((pi.ws.getColumn(c).width || 8) * 7 + 5));
+      const [boxW, boxH] = [widths.reduce((a, b) => a + b, 0), 72];
+      const scale = Math.min(Math.min(220, boxW - 10) / logo.width, (boxH - 6) / logo.height);
+      const [w, h] = [logo.width * scale, logo.height * scale];
+      // The offset has to stay inside the cell the picture starts in.
+      let [col, x] = [2, (boxW - w) / 2];
+      for (const width of widths) {
+        if (x < width) break;
+        x -= width;
+        col++;
+      }
+      const EMU = 9525;
+      const id = wb.addImage({ buffer: logo.buffer as any, extension: logo.extension });
+      pi.ws.addImage(id, { tl: { nativeCol: col, nativeColOff: Math.round(x * EMU), nativeRow: brandRow, nativeRowOff: Math.round(Math.min(20, (boxH - h) / 2) * EMU) } as any, ext: { width: w, height: h } });
+    }
+  }
   extra.forEach((c, i) => {
     const r = pi.row(30, i);
     pi.set(`C${r}`, c.label);
@@ -913,6 +1092,7 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     pi.bind(`H${r + 2}`, `items.${i}.unit`, "SET or PCS", "text", "unit");
     pi.bind(`I${r + 2}`, `items.${i}.rate`, "Rate", "number");
   });
+  if (brandRow) pi.bind(`C${brandRow + 1}`, "brand_logo_url", "Brand logo", "photo");
   extra.forEach((c, i) => pi.bind(`J${pi.row(30, i)}`, c.key, c.label.toLowerCase(), "number"));
   pi.bind(`B${piTotal}`, "amount_in_words", "Amount in words (leave empty to write it automatically)");
   pi.bindParts(`A${sign + 2}`, ["State of Origin ", { path: "state_of_origin", label: "State of origin and district", kind: "text", text: origin }]);
@@ -931,6 +1111,6 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     },
     fields: [inv, pack, ann, ...vgmSheets, pi].flatMap((s) => s.fields),
     listRows: [inv, pack, ann, ...vgmSheets, pi].flatMap((s) => s.listRows),
-    totals: { usd: calc.usdTotal, inr: round(calc.inrTotal), packages: calc.packages, net: calc.net, gross: calc.gross },
+    totals: { usd: calc.usdTotal, inr: round(calc.inrGrandTotal), packages: calc.packages, net: calc.net, gross: calc.gross },
   };
 }

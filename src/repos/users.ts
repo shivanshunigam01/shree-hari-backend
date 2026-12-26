@@ -4,7 +4,7 @@ import { User } from "../models/User.js";
 import { jsonDb, serializeRow } from "../db/json.js";
 import { serialize } from "../lib/serialize.js";
 import type { AppRole } from "../lib/roles.js";
-import { resolvePermissions } from "../constants/permissions.js";
+import { modulesOf, resolvePermissions } from "../constants/permissions.js";
 
 export interface StaffRecord {
   id: string;
@@ -14,6 +14,8 @@ export interface StaffRecord {
   department?: string;
   countries: string[];
   permissions?: string[];
+  /** Ticked by an admin. Null or missing means the role decides. */
+  modules?: string[] | null;
   active: boolean;
   lastLoginAt?: string;
   passwordHash?: string;
@@ -51,6 +53,7 @@ export const usersRepo = {
     active: boolean;
     department?: string;
     permissions?: string[];
+    modules?: string[] | null;
   }) {
     if (dbMode === "mongo") {
       const user = await User.create(data);
@@ -73,7 +76,7 @@ export const usersRepo = {
     const raw = dbMode === "mongo" && user?.toObject ? fromMongo(user) : serializeRow(user);
     const u = raw || ({} as StaffRecord);
     const role = u.role as AppRole;
-    const permissions = resolvePermissions(role, u.permissions);
+    const permissions = resolvePermissions(u);
     return {
       id: u.id,
       name: u.name,
@@ -83,6 +86,8 @@ export const usersRepo = {
       countries: u.countries ?? [],
       permissions,
       permissionOverrides: u.permissions ?? [],
+      modules: modulesOf(u),
+      modulesChosen: Array.isArray(u.modules),
       active: u.active,
       roles: [role],
       full_name: u.name,

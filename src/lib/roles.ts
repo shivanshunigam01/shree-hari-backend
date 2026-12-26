@@ -1,5 +1,3 @@
-import { resolvePermissions, type Permission } from "../constants/permissions.js";
-
 export const ROLES = [
   "super_admin",
   "admin",
@@ -33,8 +31,3 @@ export function seesAllCountries(role: string, countries: string[] = []) {
   return ALL_ACCESS_ROLES.includes(role as AppRole) || countries.includes("ALL");
 }
 
-export function userPermissions(role: string, overrides?: string[]) {
-  return resolvePermissions(role, overrides);
-}
-
-export type { Permission };

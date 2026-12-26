@@ -12,6 +12,8 @@ const schema = new Schema(
     country_id: String,
     total_amount: Number,
     version: Number,
+    review_status: String,
+    reviews: [Schema.Types.Mixed],
     created_by: String,
     created_by_name: String,
     deleted_at: Date,

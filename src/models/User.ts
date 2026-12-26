@@ -9,6 +9,7 @@ export interface UserDoc {
   department?: string;
   countries: string[];
   permissions?: string[];
+  modules?: string[] | null;
   active: boolean;
   lastLoginAt?: Date;
   createdAt: Date;
@@ -24,6 +25,8 @@ const userSchema = new Schema<UserDoc>(
     department: String,
     countries: { type: [String], default: [] },
     permissions: { type: [String], default: [] },
+    // Left out until an admin ticks modules, because an empty list means "nothing".
+    modules: { type: [String], default: undefined },
     active: { type: Boolean, default: true },
     lastLoginAt: Date,
   },

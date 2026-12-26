@@ -194,6 +194,9 @@ async function readLine({ ort, read, chars }: Engine, p: Plane, line: Line, stre
   return { text, score: count ? total / count : 0 };
 }
 
+/** Container numbers ("MRKU 2665550") look like seal numbers and are often in the same photo. Their fourth letter is U. */
+const containerDigits = (text: string) => [...text.toUpperCase().replace(/[^A-Z0-9]/g, "").matchAll(/[A-Z]{3}U(\d{7})(?!\d)/g)].map((m) => m[1]);
+
 const TO_DIGIT: Record<string, string> = { O: "0", Q: "0", D: "0", I: "1", L: "1", Z: "2", S: "5", G: "6", B: "8" };
 /** Seal numbers are letters followed by digits ("WIND 02261236"), or digits alone ("28373335"). Other print is ignored. */
 export function sealNumbers(text: string): string[] {
@@ -201,6 +204,7 @@ export function sealNumbers(text: string): string[] {
   const words = clean.split(" ");
   const tries = [...words, ...words.slice(1).map((w, i) => words[i] + w), clean.replace(/ /g, "")];
   const out = new Set<string>();
+  const container = new Set(containerDigits(text));
   for (const word of tries) {
     // The seal standard ISO/PAS 17712 is printed on many seals and is not the number.
     if (/17712/.test(word)) continue;
@@ -211,6 +215,7 @@ export function sealNumbers(text: string): string[] {
     const digits = [...word.slice(cut)].map((c) => TO_DIGIT[c] ?? c).join("");
     if (letters.length > 6 || letters.length === 1 || !/^\d{5,12}$/.test(digits)) continue;
     if (!letters && digits.length < 6) continue;
+    if (container.has(digits)) continue;
     out.add(letters ? `${letters} ${digits}` : digits);
   }
   return [...out];
@@ -226,7 +231,8 @@ const missesOne = (short: string, long: string) => {
 /** Picks the number most readings agree on. */
 export function agree(reads: Read[]): SealReading {
   const votes = new Map<string, number>();
-  for (const { text, score } of reads) for (const n of sealNumbers(text)) votes.set(n, (votes.get(n) ?? 0) + score ** 3);
+  const container = new Set(reads.flatMap((r) => containerDigits(r.text)));
+  for (const { text, score } of reads) for (const n of sealNumbers(text)) if (!container.has(n)) votes.set(n, (votes.get(n) ?? 0) + score ** 3);
   if (!votes.size) return NOTHING;
   const own = new Map(votes);
   for (const [short, weight] of own)
@@ -239,7 +245,9 @@ export function agree(reads: Read[]): SealReading {
   const ranked = [...votes].sort((x, y) => y[1] - x[1]);
   const [first, second] = ranked;
   const rival = ranked.slice(1).filter(([n]) => !first[0].replace(" ", "").includes(n.replace(" ", "")) && !missesOne(n.replace(" ", ""), first[0].replace(" ", "")));
-  const sure = first[1] >= 2 && (rival[0]?.[1] ?? 0) < first[1] * 0.35;
+  // Some readings had one character more, so this one may have dropped it ("WND" for "WIND").
+  const dropped = ranked.some(([n, weight]) => missesOne(first[0].replace(" ", ""), n.replace(" ", "")) && weight >= first[1] * 0.1);
+  const sure = !dropped && first[1] >= 2 && (rival[0]?.[1] ?? 0) < first[1] * 0.35;
   return { number: first[0], sure, options: second ? ranked.slice(0, 4).map(([n]) => n) : [first[0]] };
 }
 

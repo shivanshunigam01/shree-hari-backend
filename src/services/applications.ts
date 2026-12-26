@@ -8,10 +8,26 @@ import { normalizeStatus } from "../constants/status.js";
 import type { AuthUser } from "../middleware/auth.js";
 import { seesAllCountries } from "../lib/roles.js";
 import { computeTotals, countryMatches, destIsNepalBhutan, isIndiaPort, resolveDocumentYear } from "../lib/export-rules.js";
+import { ALL_RECORDS } from "../constants/permissions.js";
 import { mastersRepo } from "../repos/masters.js";
 import { isAdminRole } from "../lib/roles.js";
 
-export function countryFilter(user: AuthUser) {
+/** The records a user may see: in their countries and, unless they see everyone's work, made by them or given to them. */
+export function visibleTo(user: AuthUser): Record<string, unknown> {
+  const country = countryFilter(user);
+  if (user.permissions.includes(ALL_RECORDS)) return country;
+  return { $and: [country, { $or: [{ created_by: user.id }, { assigned_to: user.id }] }] };
+}
+
+/** For lists that point to applications, such as bills: says whether the user may see the application behind a row. */
+export async function applicationCheck(user: AuthUser) {
+  if (user.permissions.includes(ALL_RECORDS)) return () => true;
+  const { items } = await applicationsRepo.list(visibleTo(user), { limit: 100000 });
+  const ids = new Set(items.map((a: any) => String(a.id)));
+  return (id: unknown) => ids.has(String(id));
+}
+
+function countryFilter(user: AuthUser): Record<string, unknown> {
   if (seesAllCountries(user.role, user.countries)) return {};
   if (!user.countries.length) {
     return { final_destination_text: { $in: ["__none__"] } };
@@ -94,7 +110,6 @@ function syncDoe(body: any) {
 }
 
 export const applicationService = {
-  countryFilter,
 
   async create(user: AuthUser, body: any, ip?: string) {
     const company = await settingsRepo.get();
@@ -195,7 +210,7 @@ export const applicationService = {
   async list(user: AuthUser, query: Record<string, string | undefined>) {
     const page = Math.max(1, Number(query.page || 1));
     const limit = Math.min(100, Math.max(1, Number(query.limit || 20)));
-    const filter: Record<string, unknown> = { ...countryFilter(user) };
+    const filter: Record<string, unknown> = { ...visibleTo(user) };
     if (query.status) filter.status = query.status;
     if (query.created_by) filter.created_by = query.created_by;
     if (query.assigned_to) filter.assigned_to = query.assigned_to;

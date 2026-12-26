@@ -2,7 +2,7 @@ import { dbMode } from "../config/db.js";
 import { Proforma } from "../models/Proforma.js";
 import { jsonDb, serializeRow } from "../db/json.js";
 import { serialize, serializeMany } from "../lib/serialize.js";
-import { matchesCountry, sameNumber } from "./applications.js";
+import { matchesFilter, sameNumber } from "./applications.js";
 
 const TABLE = "proformas";
 const live = { deleted_at: { $in: [null, undefined] } };
@@ -16,13 +16,13 @@ export const proformasRepo = {
     if (dbMode === "mongo") {
       const query: any = { $and: [live, filter, ...(text ? [{ $or: fields.map((f) => ({ [f]: pattern })) }] : [])] };
       const [rows, total] = await Promise.all([
-        Proforma.find(query).select("-items -containers").sort({ created_at: -1 }).skip((page - 1) * limit).limit(limit),
+        Proforma.find(query).select("-items -containers -reviews").sort({ created_at: -1 }).skip((page - 1) * limit).limit(limit),
         Proforma.countDocuments(query),
       ]);
       return { items: serializeMany(rows), total };
     }
-    const rows = jsonDb.find(TABLE).filter((r) => !r.deleted_at && matchesCountry(r, filter) && (!text || fields.some((f) => pattern.test(String(r[f] ?? "")))));
-    return { items: rows.slice((page - 1) * limit, page * limit).map(({ items, containers, ...r }) => serializeRow(r)), total: rows.length };
+    const rows = jsonDb.find(TABLE).filter((r) => !r.deleted_at && matchesFilter(r, filter) && (!text || fields.some((f) => pattern.test(String(r[f] ?? "")))));
+    return { items: rows.slice((page - 1) * limit, page * limit).map(({ items, containers, reviews, ...r }) => serializeRow(r)), total: rows.length };
   },
   async findById(id: string, filter: Record<string, unknown> = {}): Promise<any> {
     if (dbMode === "mongo") {
@@ -30,7 +30,7 @@ export const proformasRepo = {
       return row ? serialize(row) : null;
     }
     const row = jsonDb.findById(TABLE, id);
-    return row && !row.deleted_at && matchesCountry(row, filter) ? serializeRow(row) : null;
+    return row && !row.deleted_at && matchesFilter(row, filter) ? serializeRow(row) : null;
   },
   async findByNumber(value: string, opts: { exceptId?: string; year?: string } = {}): Promise<any> {
     const number = sameNumber(value);
@@ -53,5 +53,14 @@ export const proformasRepo = {
       return row ? serialize(row) : null;
     }
     return serializeRow(jsonDb.updateById(TABLE, id, patch));
+  },
+  /** Adds one comment, so two people writing at the same time both keep theirs. */
+  async addReview(id: string, comment: Record<string, unknown>, patch: Record<string, unknown>): Promise<any> {
+    if (dbMode === "mongo") {
+      const row = await Proforma.findByIdAndUpdate(id, { $push: { reviews: comment }, $set: patch }, { new: true });
+      return row ? serialize(row) : null;
+    }
+    const row = jsonDb.findById(TABLE, id);
+    return row ? serializeRow(jsonDb.updateById(TABLE, id, { ...patch, reviews: [...(row.reviews ?? []), comment] })) : null;
   },
 };

@@ -1,8 +1,12 @@
 import { Router } from "express";
-import { authJwt, requirePermission, type AuthedRequest } from "../middleware/auth.js";
+import { authJwt, requireAdmin, requirePermission, type AuthedRequest, type AuthUser } from "../middleware/auth.js";
 import { applicationsRepo } from "../repos/applications.js";
-import { countryFilter } from "../services/applications.js";
+import { applicationCheck, visibleTo } from "../services/applications.js";
 import { auditRepo, documentsRepo, settingsRepo, billingRepo, fxRepo } from "../repos/ops.js";
+import { proformasRepo } from "../repos/proformas.js";
+import { usersRepo } from "../repos/users.js";
+import { ALL_RECORDS } from "../constants/permissions.js";
+import { REVIEW, withoutReview } from "../services/reviews.js";
 import { numbering } from "../services/numbering.js";
 import { fail, ok } from "../lib/http.js";
 import { COMPANY_DEFAULTS } from "../constants/company.js";
@@ -13,6 +17,7 @@ import { storage } from "../services/storage.js";
 import { generateExportPdf, type PdfKind } from "../services/pdf/index.js";
 import { upsertIssuedBilling } from "../services/billing.js";
 import { readSeal } from "../services/seal-reader.js";
+import { isAdminRole } from "../lib/roles.js";
 import { todayInIndia } from "../lib/dates.js";
 import path from "node:path";
 import fs from "node:fs";
@@ -28,8 +33,8 @@ function sendStoredFile(res: any, doc: any) {
 export const dashboardRouter = Router();
 dashboardRouter.use(authJwt);
 
-dashboardRouter.get("/summary", requirePermission("dashboard.view"), async (req: AuthedRequest, res) => {
-  const { items } = await applicationsRepo.list(countryFilter(req.user!), { limit: 5000 });
+dashboardRouter.get("/summary", requirePermission("applications.view", "applications.create"), async (req: AuthedRequest, res) => {
+  const { items } = await applicationsRepo.list(visibleTo(req.user!), { limit: 5000 });
   const count = (status: string) => items.filter((a: any) => normalizeStatus(a.status) === status).length;
   return ok(res, {
     total: items.length,
@@ -46,14 +51,54 @@ dashboardRouter.get("/summary", requirePermission("dashboard.view"), async (req:
   });
 });
 
-dashboardRouter.get("/recent-applications", requirePermission("dashboard.view"), async (req: AuthedRequest, res) => {
-  const { items } = await applicationsRepo.list(countryFilter(req.user!), { limit: 10 });
+dashboardRouter.get("/recent-applications", requirePermission("applications.view", "applications.create"), async (req: AuthedRequest, res) => {
+  const { items } = await applicationsRepo.list(visibleTo(req.user!), { limit: 10 });
   return ok(res, items);
 });
 
 dashboardRouter.get("/pending-approvals", requirePermission("applications.approve"), async (req: AuthedRequest, res) => {
-  const { items } = await applicationsRepo.list({ ...countryFilter(req.user!), status: "UNDER_REVIEW" }, { limit: 50 });
+  const { items } = await applicationsRepo.list({ ...visibleTo(req.user!), status: "UNDER_REVIEW" }, { limit: 50 });
   return ok(res, items);
+});
+
+/** The proformas on a user's own dashboard, and for an admin those of everyone. */
+dashboardRouter.get("/proformas", requirePermission("proforma.view", "proforma.create"), async (req: AuthedRequest, res) => {
+  const user = req.user!;
+  const { items } = await proformasRepo.list(visibleTo(user), "", 1, 100000);
+  const rows = items.map((r: any) => withoutReview(r, user));
+  const count = (...status: string[]) => rows.filter((r: any) => status.includes(r.review_status)).length;
+  // An admin has to look at new and corrected ones; the maker has to correct what was sent back.
+  const turn = isAdminRole(user.role) ? [REVIEW.waiting, REVIEW.corrected] : [REVIEW.changes];
+  return ok(res, {
+    total: rows.length,
+    waiting: count(REVIEW.waiting, REVIEW.corrected),
+    changes: count(REVIEW.changes),
+    approved: count(REVIEW.approved),
+    attention: rows.filter((r: any) => turn.includes(r.review_status)).slice(0, 20),
+    recent: rows.slice(0, 10),
+  });
+});
+
+/** How much each user has made. */
+dashboardRouter.get("/team", requireAdmin, async (_req, res) => {
+  const [users, applications, proformas] = await Promise.all([usersRepo.list(), applicationsRepo.list({}, { limit: 100000 }), proformasRepo.list({}, "", 1, 100000)]);
+  return ok(
+    res,
+    users
+      .filter((u: any) => u.active !== false)
+      .map((u: any) => {
+        const own = proformas.items.filter((r: any) => r.created_by === u.id);
+        return {
+          id: u.id,
+          name: u.name,
+          role: u.role,
+          applications: applications.items.filter((r: any) => r.created_by === u.id).length,
+          proformas: own.length,
+          waiting: own.filter((r: any) => [REVIEW.waiting, REVIEW.corrected].includes(r.review_status)).length,
+          changes: own.filter((r: any) => r.review_status === REVIEW.changes).length,
+        };
+      }),
+  );
 });
 
 export const auditRouter = Router();
@@ -65,15 +110,15 @@ auditRouter.get("/", requirePermission("audit_logs.view"), async (_req, res) => 
 export const reportsRouter = Router();
 reportsRouter.use(authJwt);
 reportsRouter.get("/applications", requirePermission("reports.view"), async (req: AuthedRequest, res) => {
-  const { items } = await applicationsRepo.list(countryFilter(req.user!), { limit: 2000 });
+  const { items } = await applicationsRepo.list(visibleTo(req.user!), { limit: 2000 });
   return ok(res, items);
 });
 reportsRouter.get("/shipments", requirePermission("reports.view"), async (req: AuthedRequest, res) => {
-  const { items } = await applicationsRepo.list(countryFilter(req.user!), { limit: 2000 });
+  const { items } = await applicationsRepo.list(visibleTo(req.user!), { limit: 2000 });
   return ok(res, items.filter((a: any) => ["DISPATCHED", "COMPLETED", "READY_FOR_DISPATCH"].includes(normalizeStatus(a.status))));
 });
 reportsRouter.get("/countries", requirePermission("reports.view"), async (req: AuthedRequest, res) => {
-  const { items } = await applicationsRepo.list(countryFilter(req.user!), { limit: 2000 });
+  const { items } = await applicationsRepo.list(visibleTo(req.user!), { limit: 2000 });
   const map: Record<string, number> = {};
   for (const a of items) {
     const c = (a as any)?.final_destination_text || (a as any)?.country_id || "Unknown";
@@ -134,17 +179,20 @@ settingsRouter.patch("/", requirePermission("settings.manage"), async (req, res)
 
 export const documentsPublicRouter = Router();
 documentsPublicRouter.use(authJwt);
-documentsPublicRouter.get("/", requirePermission("documents.view"), async (_req, res) => {
-  return ok(res, await documentsRepo.listAll(200));
+documentsPublicRouter.get("/", requirePermission("documents.view"), async (req: AuthedRequest, res) => {
+  const mine = await applicationCheck(req.user!);
+  const rows: any[] = await documentsRepo.listAll(2000);
+  return ok(res, rows.filter((d) => !d.application_id || mine(d.application_id)).slice(0, 200));
 });
-documentsPublicRouter.get("/:id/download", requirePermission("documents.view"), async (req, res) => {
-  const doc = await documentsRepo.findById(req.params.id);
-  if (!doc) return fail(res, 404, "Document not found", "NOT_FOUND");
+documentsPublicRouter.get("/:id/download", requirePermission("documents.view", "documents.generate"), async (req: AuthedRequest, res) => {
+  const doc: any = await documentsRepo.findById(req.params.id);
+  if (!doc || (doc.application_id && !(await applicationsRepo.findById(String(doc.application_id), visibleTo(req.user!))))) return fail(res, 404, "Document not found", "NOT_FOUND");
   return sendStoredFile(res, doc);
 });
 documentsPublicRouter.post("/", requirePermission("documents.upload"), upload.single("file"), async (req: AuthedRequest, res) => {
   if (!req.file) return fail(res, 400, "File is required", "VALIDATION_ERROR");
   const applicationId = String(req.body?.application_id || "").trim() || undefined;
+  if (applicationId && !(await applicationsRepo.findById(applicationId, visibleTo(req.user!)))) return fail(res, 404, "Application not found", "NOT_FOUND");
   const stored = await storage.save(req.file.buffer, {
     folder: applicationId ? `documents/${applicationId}` : "documents",
     originalName: req.file.originalname,
@@ -180,7 +228,7 @@ documentsPublicRouter.delete("/:id", requirePermission("documents.delete"), asyn
 
 export const uploadsRouter = Router();
 uploadsRouter.use(authJwt);
-uploadsRouter.post("/", requirePermission("documents.upload", "masters.edit"), upload.single("file"), async (req, res) => {
+uploadsRouter.post("/", requirePermission("documents.upload", "applications.edit", "proforma.create", "proforma.edit", "masters.edit", "products.edit"), upload.single("file"), async (req, res) => {
   if (!req.file) return fail(res, 400, "File is required", "VALIDATION_ERROR");
   const folder = String(req.body?.folder || "uploads").replace(/[^a-z0-9/_-]/gi, "") || "uploads";
   const stored = await storage.save(req.file.buffer, {
@@ -190,7 +238,7 @@ uploadsRouter.post("/", requirePermission("documents.upload", "masters.edit"), u
   });
   return ok(res, stored, "Uploaded", 201);
 });
-uploadsRouter.post("/image", requirePermission("documents.upload", "masters.edit"), upload.single("file"), async (req, res) => {
+uploadsRouter.post("/image", requirePermission("documents.upload", "applications.edit", "proforma.create", "proforma.edit", "masters.edit", "products.edit"), upload.single("file"), async (req, res) => {
   if (!req.file) return fail(res, 400, "File is required", "VALIDATION_ERROR");
   assertImage(req.file);
   const stored = await storage.save(req.file.buffer, {
@@ -201,22 +249,40 @@ uploadsRouter.post("/image", requirePermission("documents.upload", "masters.edit
   return ok(res, stored, "Uploaded", 201);
 });
 
-/** Stores a seal photo and reads the number printed on the seal. The photo is kept even when nothing can be read. */
-uploadsRouter.post("/seal", requirePermission("documents.upload", "applications.edit"), upload.single("file"), async (req, res) => {
-  if (!req.file) return fail(res, 400, "File is required", "VALIDATION_ERROR");
-  assertImage(req.file);
+/**
+ * Stores a seal photo and reads the number printed on the seal. The photo is kept even when nothing can be read.
+ * `file` is the whole photo, which is what gets stored. `crop`, when sent, is the part of it to read.
+ */
+uploadsRouter.post("/seal", requirePermission("documents.upload", "applications.edit"), upload.fields([{ name: "file", maxCount: 1 }, { name: "crop", maxCount: 1 }]), async (req, res) => {
+  const sent = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
+  const photo = sent.file?.[0];
+  const crop = sent.crop?.[0];
+  if (!photo) return fail(res, 400, "File is required", "VALIDATION_ERROR");
+  assertImage(photo);
+  if (crop) assertImage(crop);
   const [stored, reading] = await Promise.all([
-    storage.save(req.file.buffer, { folder: "seals", originalName: req.file.originalname, mimeType: req.file.mimetype }),
-    readSeal(req.file.buffer),
+    storage.save(photo.buffer, { folder: "seals", originalName: photo.originalname, mimeType: photo.mimetype }),
+    readSeal((crop ?? photo).buffer),
   ]);
   return ok(res, { url: stored.url, ...reading }, "Uploaded", 201);
 });
 
 export const billingRouter = Router();
 billingRouter.use(authJwt);
-billingRouter.get("/", requirePermission("billing.view"), async (_req, res) => ok(res, await billingRepo.list()));
+billingRouter.get("/", requirePermission("billing.view"), async (req: AuthedRequest, res) => {
+  const mine = await applicationCheck(req.user!);
+  const rows: any[] = await billingRepo.list();
+  return ok(res, rows.filter((b) => mine(b.application_id) || b.created_by === req.user!.id));
+});
+
+async function billFor(user: AuthUser, id: string): Promise<any> {
+  const bill: any = await billingRepo.findById(id);
+  if (!bill) return null;
+  if (user.permissions.includes(ALL_RECORDS) || (!bill.application_id && bill.created_by === user.id)) return bill;
+  return bill.application_id && (await applicationsRepo.findById(String(bill.application_id), visibleTo(user))) ? bill : null;
+}
 billingRouter.get("/:id/download", requirePermission("billing.view", "documents.view"), async (req: AuthedRequest, res) => {
-  const bill = await billingRepo.findById(req.params.id);
+  const bill = await billFor(req.user!, req.params.id);
   if (!bill) return fail(res, 404, "Billing record not found", "NOT_FOUND");
 
   let doc = bill.document_id ? await documentsRepo.findById(String(bill.document_id)) : null;
@@ -227,7 +293,7 @@ billingRouter.get("/:id/download", requirePermission("billing.view", "documents.
   }
 
   if (!doc && bill.application_id) {
-    const app = await applicationsRepo.findById(String(bill.application_id), countryFilter(req.user!));
+    const app = await applicationsRepo.findById(String(bill.application_id), visibleTo(req.user!));
     if (!app) return fail(res, 404, "Linked application not found", "NOT_FOUND");
     const kind = (String(bill.document_type || "proforma") as PdfKind);
     const allowed: PdfKind[] = ["invoice", "proforma", "packing_list", "annexure", "vgm", "inr_invoice"];
@@ -276,7 +342,8 @@ billingRouter.post("/", requirePermission("billing.create"), async (req: AuthedR
   });
   return ok(res, row, "Billing record created", 201);
 });
-billingRouter.patch("/:id", requirePermission("billing.edit"), async (req, res) => {
+billingRouter.patch("/:id", requirePermission("billing.edit"), async (req: AuthedRequest, res) => {
+  if (!(await billFor(req.user!, req.params.id))) return fail(res, 404, "Not found", "NOT_FOUND");
   const row = await billingRepo.update(req.params.id, req.body ?? {});
   if (!row) return fail(res, 404, "Not found", "NOT_FOUND");
   return ok(res, row);
@@ -284,7 +351,7 @@ billingRouter.patch("/:id", requirePermission("billing.edit"), async (req, res) 
 
 export const fxRouter = Router();
 fxRouter.use(authJwt);
-fxRouter.get("/", requirePermission("fx.manage", "applications.view"), async (_req, res) => {
+fxRouter.get("/", requirePermission("fx.manage", "applications.view", "applications.create", "proforma.view", "proforma.create"), async (_req, res) => {
   const items = await fxRepo.list();
   const date = todayInIndia();
   return ok(res, { items: items.slice(0, 120), date, today: items.find((r) => r.rate_date === date) ?? null });

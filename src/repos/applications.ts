@@ -24,8 +24,9 @@ function ensureSubIds(list: any[] = []) {
   return list.map((x, i) => ({ ...x, id: x.id || randomUUID(), seq: x.seq ?? i }));
 }
 
-export function matchesCountry(app: any, filter: Record<string, unknown>) {
+export function matchesFilter(app: any, filter: Record<string, unknown>) {
   if (!filter || !Object.keys(filter).length) return true;
+  if (Array.isArray(filter.$and) && !filter.$and.every((part) => matchesFilter(app, part))) return false;
   if (filter.final_destination_text) {
     const dest = (filter.final_destination_text as any).$in;
     if (Array.isArray(dest) && !dest.includes(app.final_destination_text) && !dest.includes(app.country_id)) return false;
@@ -39,6 +40,8 @@ export function matchesCountry(app: any, filter: Record<string, unknown>) {
       if (clause.country_id?.$in) {
         return clause.country_id.$in.includes(app.country_id);
       }
+      if (clause.created_by) return app.created_by === clause.created_by;
+      if (clause.assigned_to) return app.assigned_to === clause.assigned_to;
       return false;
     });
   }
@@ -91,7 +94,7 @@ export const applicationsRepo = {
       ]);
       return { items: items.map(flattenMongo), total };
     }
-    let rows = jsonDb.find("applications").filter((a) => !a.deleted_at && matchesCountry(a, filter) && matchesQuery(a, filter));
+    let rows = jsonDb.find("applications").filter((a) => !a.deleted_at && matchesFilter(a, filter) && matchesQuery(a, filter));
     rows.sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || "")));
     const total = rows.length;
     return { items: rows.slice(skip, skip + limit).map(serializeRow), total };
@@ -103,7 +106,7 @@ export const applicationsRepo = {
     }
     const app = jsonDb.findById("applications", id);
     if (!app || app.deleted_at) return null;
-    if (!matchesCountry(app, filter)) return null;
+    if (!matchesFilter(app, filter)) return null;
     return serializeRow(app);
   },
   async create(body: any) {

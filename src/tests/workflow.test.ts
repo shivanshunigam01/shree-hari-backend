@@ -152,6 +152,22 @@ describe("export pack rules", () => {
   });
 });
 
+describe("errors in async routes", () => {
+  it("answers instead of stopping the server", async () => {
+    const { proformasRepo } = await import("../repos/proformas.js");
+    const real = proformasRepo.findById;
+    const get = () => request(app).get("/api/proformas/not-an-id").set("Authorization", `Bearer ${adminToken}`);
+    try {
+      proformasRepo.findById = async () => { throw Object.assign(new Error("Cast failed"), { name: "CastError", kind: "ObjectId" }); };
+      expect((await get()).status).toBe(404);
+      proformasRepo.findById = async () => { throw new Error("Database lost"); };
+      expect((await get()).status).toBe(500);
+    } finally {
+      proformasRepo.findById = real;
+    }
+  });
+});
+
 describe("documents", () => {
   it("rejects invalid file type", async () => {
     const res = await request(app)
@@ -190,7 +206,9 @@ describe("numbers", () => {
     expect([inr.inr_invoice_no, Boolean(inr.inr_invoice_date)]).toEqual(["INR 701", true]);
     expect((await patch(`/api/applications/${b.id}`, { invoice_no: "exp 501" })).status).toBe(409);
     expect((await patch(`/api/applications/${b.id}`, { inr_invoice_no: "INR 9", inr_invoice_date: "2026-01-05" })).status).toBe(200);
-    expect((await patch(`/api/applications/${b.id}`, { inr_invoice_no: "INR 10" }, staffToken)).status).toBe(403);
+    const own = (await post("/api/applications", { consignee_name: "Staff buyer", items: [], containers: [] }, staffToken)).body.data;
+    expect((await patch(`/api/applications/${own.id}`, { inr_invoice_no: "INR 10" }, staffToken)).status).toBe(403);
+    expect((await patch(`/api/applications/${b.id}`, { inr_invoice_no: "INR 10" }, staffToken)).status).toBe(404); // made by the admin
   });
 });
 

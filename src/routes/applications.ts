@@ -2,7 +2,7 @@ import { Router } from "express";
 import { authJwt, forbidViewerWrite, requireAdmin, requirePermission, type AuthedRequest } from "../middleware/auth.js";
 import { applicationsRepo } from "../repos/applications.js";
 import { approvalRepo, documentsRepo } from "../repos/ops.js";
-import { applicationService, countryFilter } from "../services/applications.js";
+import { applicationService, visibleTo } from "../services/applications.js";
 import { workflow } from "../services/workflow.js";
 import { applicationBodySchema, commentSchema } from "../validators/application.js";
 import { fail, ok, zodErrors, HttpError } from "../lib/http.js";
@@ -22,7 +22,7 @@ import { upsertIssuedBilling } from "../services/billing.js";
 export const applicationsRouter = Router();
 applicationsRouter.use(authJwt);
 
-applicationsRouter.get("/", requirePermission("applications.view"), async (req: AuthedRequest, res) => {
+applicationsRouter.get("/", requirePermission("applications.view", "applications.create"), async (req: AuthedRequest, res) => {
   const result = await applicationService.list(req.user!, req.query as Record<string, string | undefined>);
   return ok(res, result);
 });
@@ -86,8 +86,8 @@ async function inrNumbers(app: any): Promise<Record<string, string>> {
   return patch;
 }
 
-applicationsRouter.get("/:id", requirePermission("applications.view"), async (req: AuthedRequest, res) => {
-  const app = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+applicationsRouter.get("/:id", requirePermission("applications.view", "applications.create"), async (req: AuthedRequest, res) => {
+  const app = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
   if (!app) return fail(res, 404, "Application not found", "NOT_FOUND");
   const history = await approvalRepo.listByApplication(req.params.id);
   const documents = await documentsRepo.listByApplication(req.params.id);
@@ -124,7 +124,7 @@ function draftFrom(body: any) {
 }
 
 /** The sheet as an editable layout for the screen. */
-applicationsRouter.post("/layout", requirePermission("applications.view"), async (req: AuthedRequest, res, next) => {
+applicationsRouter.post("/layout", requirePermission("applications.view", "applications.create", "proforma.view", "proforma.create"), async (req: AuthedRequest, res, next) => {
   const app = draftFrom(req.body);
   const kind = String(req.body?.type || "invoice");
   if (!app || !isSheetKind(kind)) return fail(res, 400, "Unknown sheet", "BAD_REQUEST");
@@ -154,7 +154,7 @@ applicationsRouter.patch("/:id", requirePermission("applications.edit"), forbidV
   const parsed = applicationBodySchema.safeParse(req.body ?? {});
   if (!parsed.success) return fail(res, 422, "Validation failed", "VALIDATION_ERROR", zodErrors(parsed.error.issues));
   try {
-    const updated = await applicationService.update(req.params.id, req.user!, parsed.data, countryFilter(req.user!));
+    const updated = await applicationService.update(req.params.id, req.user!, parsed.data, visibleTo(req.user!));
     return ok(res, updated, "Application saved");
   } catch (e) {
     if (e instanceof HttpError) return fail(res, e.status, e.message, e.code, e.errors);
@@ -164,7 +164,7 @@ applicationsRouter.patch("/:id", requirePermission("applications.edit"), forbidV
 
 applicationsRouter.post("/:id/submit", requirePermission("applications.submit"), async (req: AuthedRequest, res) => {
   try {
-    const existing = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+    const existing = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
     if (!existing) return fail(res, 404, "Application not found", "NOT_FOUND");
     const updated = await workflow.submit(req.params.id, req.user!, req.ip);
     return ok(res, updated, "Application submitted");
@@ -176,7 +176,7 @@ applicationsRouter.post("/:id/submit", requirePermission("applications.submit"),
 
 applicationsRouter.post("/:id/resubmit", requirePermission("applications.submit"), async (req: AuthedRequest, res) => {
   try {
-    const existing = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+    const existing = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
     if (!existing) return fail(res, 404, "Application not found", "NOT_FOUND");
     const updated = await workflow.resubmit(req.params.id, req.user!, req.ip);
     return ok(res, updated, "Application resubmitted");
@@ -190,7 +190,7 @@ applicationsRouter.post("/:id/approve", requirePermission("applications.approve"
   const parsed = commentSchema.safeParse(req.body ?? {});
   if (!parsed.success) return fail(res, 400, "Comment is required", "VALIDATION_ERROR", zodErrors(parsed.error.issues));
   try {
-    const existing = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+    const existing = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
     if (!existing) return fail(res, 404, "Application not found", "NOT_FOUND");
     const updated = await workflow.approve(req.params.id, req.user!, parsed.data.comment, req.ip);
     return ok(res, updated, "Application approved");
@@ -204,7 +204,7 @@ applicationsRouter.post("/:id/reject", requirePermission("applications.reject"),
   const parsed = commentSchema.safeParse(req.body ?? {});
   if (!parsed.success) return fail(res, 400, "A reason is required", "VALIDATION_ERROR", zodErrors(parsed.error.issues));
   try {
-    const existing = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+    const existing = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
     if (!existing) return fail(res, 404, "Application not found", "NOT_FOUND");
     const updated = await workflow.reject(req.params.id, req.user!, parsed.data.comment, req.ip);
     return ok(res, updated, "Application rejected");
@@ -218,7 +218,7 @@ applicationsRouter.post("/:id/request-changes", requirePermission("applications.
   const parsed = commentSchema.safeParse(req.body ?? {});
   if (!parsed.success) return fail(res, 400, "A reason is required", "VALIDATION_ERROR", zodErrors(parsed.error.issues));
   try {
-    const existing = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+    const existing = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
     if (!existing) return fail(res, 404, "Application not found", "NOT_FOUND");
     const updated = await workflow.requestChanges(req.params.id, req.user!, parsed.data.comment, req.ip);
     return ok(res, updated, "Changes requested");
@@ -231,7 +231,7 @@ applicationsRouter.post("/:id/request-changes", requirePermission("applications.
 applicationsRouter.post("/:id/assign", requirePermission("applications.assign"), async (req: AuthedRequest, res) => {
   const assignedTo = String(req.body?.assignedTo || req.body?.assigned_to || "");
   if (!assignedTo) return fail(res, 400, "assignedTo is required", "VALIDATION_ERROR");
-  const existing = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+  const existing = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
   if (!existing) return fail(res, 404, "Application not found", "NOT_FOUND");
   const staff = await usersRepo.findById(assignedTo);
   if (!staff) return fail(res, 404, "Staff not found", "NOT_FOUND");
@@ -240,6 +240,7 @@ applicationsRouter.post("/:id/assign", requirePermission("applications.assign"),
 });
 
 applicationsRouter.patch("/:id/stages/:stageId", requirePermission("applications.edit"), forbidViewerWrite, async (req: AuthedRequest, res) => {
+  if (!(await applicationsRepo.findById(req.params.id, visibleTo(req.user!)))) return fail(res, 404, "Application not found", "NOT_FOUND");
   const updated = await applicationsRepo.updateStage(req.params.id, req.params.stageId, {
     ...req.body,
     completed_by: req.user!.id,
@@ -249,6 +250,7 @@ applicationsRouter.patch("/:id/stages/:stageId", requirePermission("applications
 });
 
 applicationsRouter.post("/:id/stages/:stageId/complete", requirePermission("applications.edit"), async (req: AuthedRequest, res) => {
+  if (!(await applicationsRepo.findById(req.params.id, visibleTo(req.user!)))) return fail(res, 404, "Application not found", "NOT_FOUND");
   const updated = await applicationsRepo.updateStage(req.params.id, req.params.stageId, {
     status: "completed",
     comment: req.body?.comment,
@@ -258,14 +260,14 @@ applicationsRouter.post("/:id/stages/:stageId/complete", requirePermission("appl
   return ok(res, updated, "Stage completed");
 });
 
-applicationsRouter.get("/:id/documents", requirePermission("documents.view"), async (req: AuthedRequest, res) => {
-  const app = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+applicationsRouter.get("/:id/documents", requirePermission("documents.view", "applications.view", "applications.create"), async (req: AuthedRequest, res) => {
+  const app = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
   if (!app) return fail(res, 404, "Application not found", "NOT_FOUND");
   return ok(res, await documentsRepo.listByApplication(req.params.id));
 });
 
 applicationsRouter.post("/:id/documents", requirePermission("documents.upload"), upload.single("file"), async (req: AuthedRequest, res) => {
-  const app = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+  const app = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
   if (!app) return fail(res, 404, "Application not found", "NOT_FOUND");
   if (!req.file) return fail(res, 400, "File is required", "VALIDATION_ERROR");
   const stored = await storage.save(req.file.buffer, {
@@ -298,7 +300,7 @@ applicationsRouter.post("/:id/documents", requirePermission("documents.upload"),
 });
 
 applicationsRouter.post("/:id/payment-received", requirePermission("applications.edit"), async (req: AuthedRequest, res) => {
-  const existing = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+  const existing = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
   if (!existing) return fail(res, 404, "Application not found", "NOT_FOUND");
   const updated = await applicationsRepo.update(req.params.id, { payment_received: true, current_stage: "payment_received" });
   return ok(res, updated, "Payment marked received");
@@ -308,7 +310,7 @@ applicationsRouter.post("/:id/documents/generate", requirePermission("documents.
   const kind = String(req.body?.type || "invoice") as PdfKind;
   const allowed: PdfKind[] = ["invoice", "proforma", "packing_list", "annexure", "vgm", "inr_invoice"];
   if (!allowed.includes(kind)) return fail(res, 400, "Unknown document type", "BAD_REQUEST");
-  let app = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+  let app = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
   if (!app) return fail(res, 404, "Application not found", "NOT_FOUND");
 
   const patch: Record<string, unknown> = {};
@@ -342,7 +344,7 @@ applicationsRouter.post("/:id/documents/generate", requirePermission("documents.
       }
     }
     Object.assign(patch, await inrNumbers(app));
-    patch.inr_amount = round(calc.inrTotal);
+    patch.inr_amount = round(calc.inrGrandTotal);
     patch.current_stage = "inr_invoice";
   }
   if (kind === "packing_list") {
@@ -433,7 +435,7 @@ applicationsRouter.post("/:id/documents/generate", requirePermission("documents.
 });
 
 applicationsRouter.delete("/:id", requirePermission("applications.delete"), async (req: AuthedRequest, res) => {
-  const existing = await applicationsRepo.findById(req.params.id, countryFilter(req.user!));
+  const existing = await applicationsRepo.findById(req.params.id, visibleTo(req.user!));
   if (!existing) return fail(res, 404, "Application not found", "NOT_FOUND");
   await applicationsRepo.remove(req.params.id);
   return ok(res, { ok: true }, "Application cancelled");

@@ -34,9 +34,9 @@
     {
       "id": "97d09c93-d8d8-48b2-8c05-1af9f374c595",
       "created_at": "2026-08-18T12:10:02.971Z",
-      "updated_at": "2026-12-25T08:22:38.341Z",
+      "updated_at": "2026-12-26T08:36:41.875Z",
       "createdAt": "2026-08-18T12:10:02.971Z",
-      "updatedAt": "2026-12-25T08:22:38.341Z",
+      "updatedAt": "2026-12-26T08:36:41.875Z",
       "name": "Kishore Patel",
       "email": "admin@srihari.co",
       "passwordHash": "$2a$10$5zrjQ38lAZyJnW9muGODbOZpfUQVgelut1da0X8inFnRxa4oFkfaa",
@@ -45,7 +45,7 @@
         "ALL"
       ],
       "active": true,
-      "lastLoginAt": "2026-12-25T08:22:38.341Z"
+      "lastLoginAt": "2026-12-26T08:36:41.874Z"
     }
   ],
   "applications": [
@@ -2464,6 +2464,66 @@
   ],
   "audit_logs": [
     {
+      "id": "bcc3e6ed-2f10-4fe1-9dfe-3de867bdbc22",
+      "created_at": "2026-12-26T08:36:41.898Z",
+      "updated_at": "2026-12-26T08:36:41.898Z",
+      "createdAt": "2026-12-26T08:36:41.898Z",
+      "updatedAt": "2026-12-26T08:36:41.898Z",
+      "user_id": "97d09c93-d8d8-48b2-8c05-1af9f374c595",
+      "user_name": "Kishore Patel",
+      "action": "LOGIN",
+      "entity_type": "user",
+      "entity_id": "97d09c93-d8d8-48b2-8c05-1af9f374c595",
+      "description": "admin@srihari.co signed in",
+      "ip": "::1",
+      "metadata": {}
+    },
+    {
+      "id": "7604c9dc-dc7a-438b-b4b6-cfdcb7ac94c8",
+      "created_at": "2026-12-26T07:51:47.932Z",
+      "updated_at": "2026-12-26T07:51:47.932Z",
+      "createdAt": "2026-12-26T07:51:47.932Z",
+      "updatedAt": "2026-12-26T07:51:47.932Z",
+      "user_id": "97d09c93-d8d8-48b2-8c05-1af9f374c595",
+      "user_name": "Kishore Patel",
+      "action": "LOGIN",
+      "entity_type": "user",
+      "entity_id": "97d09c93-d8d8-48b2-8c05-1af9f374c595",
+      "description": "admin@srihari.co signed in",
+      "ip": "::1",
+      "metadata": {}
+    },
+    {
+      "id": "6f1efde9-1b89-42b2-8555-c5bf36b85be6",
+      "created_at": "2026-12-26T07:38:51.852Z",
+      "updated_at": "2026-12-26T07:38:51.852Z",
+      "createdAt": "2026-12-26T07:38:51.852Z",
+      "updatedAt": "2026-12-26T07:38:51.852Z",
+      "user_id": "97d09c93-d8d8-48b2-8c05-1af9f374c595",
+      "user_name": "Kishore Patel",
+      "action": "LOGIN",
+      "entity_type": "user",
+      "entity_id": "97d09c93-d8d8-48b2-8c05-1af9f374c595",
+      "description": "admin@srihari.co signed in",
+      "ip": "::1",
+      "metadata": {}
+    },
+    {
+      "id": "89b8fc9a-6b01-440d-8939-e4e8fad49b6d",
+      "created_at": "2026-12-26T07:38:13.027Z",
+      "updated_at": "2026-12-26T07:38:13.027Z",
+      "createdAt": "2026-12-26T07:38:13.027Z",
+      "updatedAt": "2026-12-26T07:38:13.027Z",
+      "user_id": "97d09c93-d8d8-48b2-8c05-1af9f374c595",
+      "user_name": "Kishore Patel",
+      "action": "LOGIN",
+      "entity_type": "user",
+      "entity_id": "97d09c93-d8d8-48b2-8c05-1af9f374c595",
+      "description": "admin@srihari.co signed in",
+      "ip": "::1",
+      "metadata": {}
+    },
+    {
       "id": "b27e8bb9-d862-40dc-89a9-674de550b351",
       "created_at": "2026-12-25T09:54:36.297Z",
       "updated_at": "2026-12-25T09:54:36.297Z",
@@ -3666,9 +3726,9 @@
     {
       "id": "a954f21f-923d-4d69-995a-a359307f64b4",
       "created_at": "2026-08-19T01:18:13.020Z",
-      "updated_at": "2026-12-25T09:54:02.548Z",
+      "updated_at": "2026-12-26T09:45:14.271Z",
       "createdAt": "2026-08-19T01:18:13.020Z",
-      "updatedAt": "2026-12-25T09:54:02.548Z",
+      "updatedAt": "2026-12-26T09:45:14.271Z",
       "key": "company",
       "value": {
         "companyName": "SHREE HARI EXPORT HOUSE",

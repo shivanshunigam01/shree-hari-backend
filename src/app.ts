@@ -1,3 +1,4 @@
+import "./lib/async-errors.js";
 import { proformasRouter } from "./routes/proformas.js";
 import express from "express";
 import cors from "cors";

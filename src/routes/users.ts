@@ -1,7 +1,8 @@
 import { Router } from "express";
 import { z } from "zod";
 import { env } from "../config/env.js";
-import { ROLES } from "../lib/roles.js";
+import { ROLES, isAdminRole } from "../lib/roles.js";
+import { MODULE_KEYS, MODULES, modulesOf } from "../constants/permissions.js";
 import { authJwt, requireAdmin, requireAdminOrCeo, requirePermission, type AuthedRequest } from "../middleware/auth.js";
 import { usersRepo, hashPassword } from "../repos/users.js";
 import { fail, ok, zodErrors } from "../lib/http.js";
@@ -11,6 +12,9 @@ function isPrimaryAdmin(user: any) {
   return String(user?.email || "").toLowerCase().trim() === env.adminEmail;
 }
 
+/** The modules an admin ticked. Null goes back to what the role gives. */
+const modules = z.array(z.enum(MODULE_KEYS as [string, ...string[]])).nullable().optional();
+
 const createSchema = z.object({
   name: z.string().min(1),
   email: z.string().email(),
@@ -19,6 +23,7 @@ const createSchema = z.object({
   department: z.string().optional(),
   countries: z.array(z.string()).optional().default([]),
   permissions: z.array(z.string()).optional(),
+  modules,
   active: z.boolean().optional().default(true),
 });
 
@@ -30,6 +35,7 @@ const updateSchema = z.object({
   department: z.string().optional(),
   countries: z.array(z.string()).optional(),
   permissions: z.array(z.string()).optional(),
+  modules,
   active: z.boolean().optional(),
 });
 
@@ -40,6 +46,14 @@ usersRouter.get("/", requirePermission("users.view"), async (_req, res) => {
   const users = await usersRepo.list();
   return ok(res, users.map((u) => usersRepo.public(u)));
 });
+
+/** The modules that can be ticked, and the ticks each role starts with. */
+usersRouter.get("/modules", requireAdmin, (_req, res) =>
+  ok(res, {
+    modules: MODULES.map(({ permissions, ...m }) => m),
+    roles: Object.fromEntries(ROLES.map((role) => [role, modulesOf({ role })])),
+  }),
+);
 
 usersRouter.get("/:id", requirePermission("users.view"), async (req, res) => {
   const user = await usersRepo.findById(req.params.id);
@@ -66,6 +80,7 @@ usersRouter.post("/", requirePermission("users.create"), requireAdmin, async (re
     role: parsed.data.role,
     countries: parsed.data.countries ?? [],
     permissions: parsed.data.permissions,
+    modules: isAdminRole(parsed.data.role) ? undefined : (parsed.data.modules ?? undefined),
     department: parsed.data.department,
     active: parsed.data.active ?? true,
   });
@@ -107,6 +122,7 @@ usersRouter.patch("/:id", requirePermission("users.edit"), requireAdmin, async (
   }
   if (parsed.data.countries) patch.countries = parsed.data.countries;
   if (parsed.data.permissions) patch.permissions = parsed.data.permissions;
+  if (parsed.data.modules !== undefined) patch.modules = parsed.data.modules ?? undefined;
   if (typeof parsed.data.active === "boolean") {
     if (isPrimaryAdmin(user) && parsed.data.active === false) {
       return fail(res, 400, "The administrator account cannot be deactivated", "BAD_REQUEST");

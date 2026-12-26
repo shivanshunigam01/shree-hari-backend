@@ -3,9 +3,8 @@ import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
 import { usersRepo } from "../repos/users.js";
 import type { AppRole } from "../lib/roles.js";
-import { hasPermission, type Permission } from "../constants/permissions.js";
+import { hasPermission } from "../constants/permissions.js";
 import { fail, HttpError } from "../lib/http.js";
-import { resolvePermissions } from "../constants/permissions.js";
 
 export interface AuthUser {
   id: string;
@@ -46,11 +45,11 @@ export async function authJwt(req: AuthedRequest, res: Response, next: NextFunct
   }
 }
 
-export function requirePermission(...needed: Permission[]) {
+export function requirePermission(...needed: string[]) {
   return (req: AuthedRequest, res: Response, next: NextFunction) => {
     const user = req.user;
     if (!user) return fail(res, 401, "Sign in required", "UNAUTHORIZED");
-    if (hasPermission(user.role, user.permissions, needed)) return next();
+    if (hasPermission(user, ...needed)) return next();
     return fail(res, 403, "You do not have permission for this action", "FORBIDDEN");
   };
 }
@@ -88,6 +87,8 @@ export function errorHandler(err: any, _req: Request, res: Response, _next: Next
   if (err instanceof HttpError) {
     return fail(res, err.status, err.message, err.code, err.errors);
   }
+  // An id that cannot exist, such as one from a mistyped link.
+  if (err?.name === "CastError" && err?.kind === "ObjectId") return fail(res, 404, "Not found", "NOT_FOUND");
   if (err?.code === "LIMIT_FILE_SIZE") {
     return fail(res, 400, "File is too large", "BAD_REQUEST");
   }
@@ -99,5 +100,3 @@ export function errorHandler(err: any, _req: Request, res: Response, _next: Next
 export function notFound(_req: Request, res: Response) {
   return fail(res, 404, "Not found", "NOT_FOUND");
 }
-
-export { resolvePermissions };

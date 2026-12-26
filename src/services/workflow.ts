@@ -85,7 +85,7 @@ export const workflow = {
     return updated;
   },
   async approve(id: string, user: AuthUser, comment: string, ip?: string) {
-    if (!hasPermission(user.role, user.permissions, "applications.approve")) {
+    if (!hasPermission(user, "applications.approve")) {
       throw new HttpError(403, "You do not have permission to approve this application", "FORBIDDEN");
     }
     const app = requireApp(await applicationsRepo.findById(id));
@@ -111,7 +111,7 @@ export const workflow = {
     return updated;
   },
   async reject(id: string, user: AuthUser, comment: string, ip?: string) {
-    if (!hasPermission(user.role, user.permissions, "applications.reject")) {
+    if (!hasPermission(user, "applications.reject")) {
       throw new HttpError(403, "You do not have permission to reject this application", "FORBIDDEN");
     }
     if (!comment?.trim()) throw new HttpError(400, "A reason is required", "VALIDATION_ERROR", { comment: "Required" });
@@ -127,7 +127,7 @@ export const workflow = {
     return updated;
   },
   async requestChanges(id: string, user: AuthUser, comment: string, ip?: string) {
-    if (!hasPermission(user.role, user.permissions, "applications.reject")) {
+    if (!hasPermission(user, "applications.reject")) {
       throw new HttpError(403, "You do not have permission to request changes", "FORBIDDEN");
     }
     if (!comment?.trim()) throw new HttpError(400, "A reason is required", "VALIDATION_ERROR", { comment: "Required" });
