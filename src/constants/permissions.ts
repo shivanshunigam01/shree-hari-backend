@@ -146,6 +146,7 @@ export const MASTER_LISTS = {
   customers: "Customers",
   suppliers: "Suppliers",
   products: "Products",
+  hsn_codes: "HSN Codes",
   countries: "Countries",
   ports: "Ports",
   shipping_lines: "Shipping Lines",

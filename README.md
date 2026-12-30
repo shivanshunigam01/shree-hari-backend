@@ -14,7 +14,8 @@ npm run dev
 |---------|---------|
 | `npm run dev` | Watch server |
 | `npm start` | Start server |
-| `npm run seed` | Seed admin/staff + demo masters |
+| `npm run seed` | Seed staff + demo data (never run on the client's database) |
+| `npm run seed:admin` | Create or reset the admin from `ADMIN_*` in `.env` |
 | `npm test` | Vitest workflow tests |
 | `npm run build` | Typecheck |
 

@@ -18,6 +18,8 @@ function allow(action: string) {
   return (req: AuthedRequest, res: Response, next: NextFunction) => {
     // The papers need these lists to choose from, so anyone who works on papers can read them.
     const papers = action === "view" ? ["applications.view", "applications.create", "proforma.view", "proforma.create"] : [];
+    // Products are given their codes from the HSN list.
+    if (action === "view" && tableParam(req) === "hsn_codes") papers.push("products.view");
     return requirePermission(`${tableParam(req)}.${action}`, ...papers)(req, res, next);
   };
 }
@@ -29,21 +31,24 @@ mastersRouter.get("/:table", allow("view"), async (req, res) => {
   return ok(res, rows ?? []);
 });
 
-/** Load numbers and e-way bills are picked by their number, so the same one cannot be there twice. */
+/** Load numbers, e-way bills and HSN codes are picked by their number, so the same one cannot be there twice. */
 async function duplicate(table: string, name: unknown, exceptId?: string) {
-  if (!["loads", "way_bills"].includes(table) || name === undefined) return "";
+  if (!["loads", "way_bills", "hsn_codes"].includes(table) || name === undefined) return "";
   const key = (v: unknown) => String(v ?? "").trim().toLowerCase();
   if (!key(name)) return "Enter the number";
+  if (table === "hsn_codes" && !/^\d{4}(\.?\d{2}){0,2}$/.test(key(name))) return "An HSN code has 4 to 8 digits, without spaces or commas";
   const rows: any[] = (await mastersRepo.list(table)) ?? [];
   return rows.some((r) => r.id !== exceptId && key(r.name) === key(name)) ? `${String(name).trim()} is already in the list` : "";
 }
+
+const trimmed = (table: string, body: any) => (table === "hsn_codes" && body?.name !== undefined ? { name: String(body.name).trim() } : {});
 
 mastersRouter.post("/:table", allow("create"), forbidViewerWrite, async (req: AuthedRequest, res) => {
   const table = tableParam(req);
   if (!mastersRepo.known(table)) return fail(res, 404, "Unknown master table", "NOT_FOUND");
   const problem = await duplicate(table, req.body?.name ?? "");
   if (problem) return fail(res, 409, problem, "CONFLICT");
-  const created = await mastersRepo.create(table, { ...req.body, created_by: req.user!.id });
+  const created = await mastersRepo.create(table, { ...req.body, ...trimmed(table, req.body), created_by: req.user!.id });
   await writeAudit({
     user: req.user,
     action: "MASTER_CREATED",
@@ -73,7 +78,7 @@ mastersRouter.patch("/:table/:id", allow("edit"), forbidViewerWrite, async (req:
   if (!mastersRepo.known(table)) return fail(res, 404, "Unknown master table", "NOT_FOUND");
   const problem = await duplicate(table, req.body?.name, req.params.id);
   if (problem) return fail(res, 409, problem, "CONFLICT");
-  const updated = await mastersRepo.update(table, req.params.id, { ...req.body, updated_by: req.user!.id });
+  const updated = await mastersRepo.update(table, req.params.id, { ...req.body, ...trimmed(table, req.body), updated_by: req.user!.id });
   if (updated === false) return fail(res, 404, "Record not found", "NOT_FOUND");
   await writeAudit({
     user: req.user,

@@ -4,7 +4,7 @@ import ExcelJS from "exceljs";
 import { COMPANY_DEFAULTS } from "../../constants/company.js";
 import { destIsNepalBhutan, indianMoneyWords } from "../../lib/export-rules.js";
 import { moneyWords } from "../pdf/common.js";
-import { containerLoads, containerVgm, invoiceCalc, packingLine, round } from "./calc.js";
+import { containerLoads, containerVgm, invoiceCalc, packingLine, round, proformaCif } from "./calc.js";
 import { loadPhotos, setRuns } from "./proforma.js";
 
 /**
@@ -28,7 +28,7 @@ export type BuiltWorkbook = {
   regions: { proforma: Region; invoice: Region; inr_invoice: Region; packing_list: Region; packing_breakdown?: Region; annexure: Region; vgm: Region[] };
   fields: Field[];
   listRows: ListRow[];
-  totals: { usd: number; inr: number; packages: number; net: number; gross: number };
+  totals: { usd: number; inr: number; packages: number; net: number; gross: number; cif: ReturnType<typeof proformaCif> };
 };
 
 const templates = new Map<string, Promise<ExcelJS.Workbook>>();
@@ -882,7 +882,18 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   // The brand logo stands under the goods: a line of text, three rows for the picture and a gap.
   const brandLogo = str(app.brand_logo_url);
   const BRAND = editing || brandLogo ? [23, 23, 23, 23, 23] : [];
-  const piPlan = [...range(1, 8), 10, 11, 12, 12, 12, 12, 13, ...range(14, 18), ...times(19, C), 20, 21, 22, ...items.flatMap(() => BLOCK), ...BRAND, ...extra.map(() => 30), 31, 32, ...range(36, 47)];
+  // A CIF proforma shows its rupee value, the IGST and what the price already includes, like the invoices do.
+  const cif = proformaCif(app, calc.usdTotal);
+  const transitNote = str(app.transit_note);
+  const cifRows: ("rupees" | "igst" | "included" | "amounts" | "transit" | "")[] = [];
+  if (cif) {
+    if (cif.converted) cifRows.push("rupees");
+    if (cif.igst) cifRows.push("igst");
+    if (calc.included || editing) cifRows.push(...(cifRows.length ? ([""] as const) : []), "included", "amounts");
+    if (transitNote || editing) cifRows.push(...(cifRows.length ? ([""] as const) : []), "transit");
+    if (cifRows.length) cifRows.push("");
+  }
+  const piPlan = [...range(1, 8), 10, 11, 12, 12, 12, 12, 13, ...range(14, 18), ...times(19, C), 20, 21, 22, ...items.flatMap(() => BLOCK), ...BRAND, ...extra.map(() => 30), ...cifRows.map(() => 23), 31, 32, ...range(36, 47)];
   const pi = new SheetCopy(wb, images, tpl.getWorksheet(SHEETS.invoice)!, SHEETS.proforma, piPlan, 10);
   const photos = withPhotos ? await loadPhotos([...items, { image_url: brandLogo }]) : new Map();
   const bold = (ref: string, on = true) => {
@@ -1026,6 +1037,22 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
 
   const qtyRow = pi.row(31);
   const piTotal = pi.row(32);
+  const cifRow = (name: (typeof cifRows)[number]) => qtyRow - cifRows.length + cifRows.indexOf(name);
+  if (cif && cifRows.length) {
+    const rupees = cif.converted ? `J${piTotal}*${num(app.exchange_rate)}` : `J${piTotal}`;
+    cifRows.forEach((name, i) => {
+      const r = qtyRow - cifRows.length + i;
+      pi.ws.getRow(r).height = name ? 15 : 8;
+      if (name === "rupees") pi.formula(`C${r}`, `ROUND(J${piTotal},3)&" ${currency} X ${num(app.exchange_rate)} = "&ROUND(${rupees},2)&" INR"`, `${round(calc.usdTotal, 3)} ${currency} X ${num(app.exchange_rate)} = ${cif.inr} INR`);
+      if (name === "igst" && cif.igst) pi.formula(`C${r}`, `ROUND(${rupees},2)&" INR X ${cif.igst.percent}% IGST = "&ROUND(ROUND(${rupees},2)*${cif.igst.percent}/100,2)&" INR IGST"`, `${cif.igst.base} INR X ${cif.igst.percent}% IGST = ${cif.igst.tax} INR IGST`);
+      if (name === "included") pi.set(`C${r}`, "THIS VALUE ALREADY ADD IN PRODUCTS CIF PRICE");
+      if (name === "amounts") pi.set(`C${r}`, calc.charges.filter((c) => c.included).map((c) => `${c.label}: ${c.usd} ${currency}`).join(", "));
+      if (name === "transit") pi.set(`C${r}`, transitNote);
+      const cell = pi.ws.getCell(`C${r}`);
+      cell.font = { ...cell.font, size: 10, bold: name !== "amounts" };
+      cell.alignment = { horizontal: "center", vertical: "middle", shrinkToFit: true };
+    });
+  }
   const units = [...new Set(items.filter((it) => num(it.quantity)).map((it) => str(it.unit).toUpperCase()))];
   pi.set(`A${qtyRow}`, null);
   for (const [ref, drop] of [["A", "right"], ["B", "left"], ["A", "top"], ["B", "top"]] as const) {
@@ -1094,6 +1121,17 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
   });
   if (brandRow) pi.bind(`C${brandRow + 1}`, "brand_logo_url", "Brand logo", "photo");
   extra.forEach((c, i) => pi.bind(`J${pi.row(30, i)}`, c.key, c.label.toLowerCase(), "number"));
+  if (cif && editing) {
+    const part = (path: string, label: string, usd: number): FieldPart => ({ path, label, kind: "number", text: usd ? String(usd) : "" });
+    pi.bindParts(`C${cifRow("amounts")}`, [
+      "INSURANCE: ",
+      part("cif_insurance", "Insurance included in the price", num(app.cif_insurance)),
+      ` ${currency}, FREIGHT: `,
+      part("cif_freight", "Freight included in the price", num(app.cif_freight)),
+      ` ${currency}`,
+    ]);
+    pi.bind(`C${cifRow("transit")}`, "transit_note", "Transit note, such as GOODS IN TRANSIT TO ETHIOPIA");
+  }
   pi.bind(`B${piTotal}`, "amount_in_words", "Amount in words (leave empty to write it automatically)");
   pi.bindParts(`A${sign + 2}`, ["State of Origin ", { path: "state_of_origin", label: "State of origin and district", kind: "text", text: origin }]);
   pi.bind(`A${sign + 4}`, "declaration", "Declaration", "area", undefined, `A${sign + 5}`);
@@ -1111,6 +1149,6 @@ export async function buildWorkbook(raw: any, settings: Record<string, any>, edi
     },
     fields: [inv, pack, ann, ...vgmSheets, pi].flatMap((s) => s.fields),
     listRows: [inv, pack, ann, ...vgmSheets, pi].flatMap((s) => s.listRows),
-    totals: { usd: calc.usdTotal, inr: round(calc.inrGrandTotal), packages: calc.packages, net: calc.net, gross: calc.gross },
+    totals: { usd: calc.usdTotal, inr: round(calc.inrGrandTotal), packages: calc.packages, net: calc.net, gross: calc.gross, cif },
   };
 }
