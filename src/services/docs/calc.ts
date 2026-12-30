@@ -36,6 +36,20 @@ export function normaliseItems(items: any[] = []) {
  */
 export type Charge = { key: string; label: string; usd: number; inrUsd: number; included: boolean; inrKey?: string; usdOn: boolean; inrOn: boolean };
 
+/** IGST on a rupee value, or null when it is switched off or cannot be worked out yet. */
+const igstOf = (on: unknown, percent: unknown, rupees: number) => {
+  const base = round(rupees);
+  return on === true && num(percent) > 0 && base > 0 ? { percent: num(percent), base, tax: round((base * num(percent)) / 100) } : null;
+};
+
+/** The rupee value and IGST under the goods of a CIF proforma. A rupee proforma needs no conversion. */
+export function proformaCif(app: any, total: number) {
+  if (!/\bCIF\b/i.test(String(app.export_terms ?? ""))) return null;
+  const rupees = String(app.invoice_currency ?? "").trim().toUpperCase() === "INR";
+  const inr = round(total * (rupees ? 1 : num(app.exchange_rate)));
+  return { inr, converted: !rupees && inr > 0, igst: igstOf(app.igst_on, app.igst_percent, inr) };
+}
+
 export function invoiceCalc(app: any) {
   const ex = num(app.exchange_rate);
   const items = normaliseItems(app.items ?? []);
@@ -77,12 +91,7 @@ export function invoiceCalc(app: any) {
   const chargeUsd = charges.reduce((s, c) => s + c.inrUsd, 0);
   const inrUsdTotal = inrRows.reduce((s, r) => s + r.usdAmount, 0) + chargeUsd;
   const inrTotal = inrRows.reduce((s, r) => s + r.inrAmount, 0) + chargeUsd * ex;
-  /** Each invoice has its own IGST choice and percentage. */
-  const igstOf = (on: unknown, percent: unknown, rupees: number) => {
-    const base = round(rupees);
-    return on === true && num(percent) > 0 && base > 0 ? { percent: num(percent), base, tax: round((base * num(percent)) / 100) } : null;
-  };
-
+  // Each invoice has its own IGST choice and percentage.
   const inrIgst = igstOf(app.inr_igst_on, app.inr_igst_percent, inrTotal);
 
   return {

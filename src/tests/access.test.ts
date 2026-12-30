@@ -43,6 +43,25 @@ beforeAll(async () => {
   await addUser("boss", { role: "ceo" });
 }, 60000);
 
+describe("HSN codes", () => {
+  it("are added by staff and chosen for products", async () => {
+    const code = String(stamp).slice(-8);
+    await addUser("clerk", { role: "sales", modules: ["products", "hsn_codes"] });
+    await addUser("goods", { role: "sales", modules: ["products"] });
+    const added = await call("post", "/api/masters/hsn-codes", "clerk", { name: ` ${code} `, description: "WASH BASIN" });
+    expect([added.status, added.body.data.name]).toEqual([201, code]);
+    expect(await status("post", "/api/masters/hsn_codes", "clerk", { name: code })).toBe(409);
+    expect(await status("post", "/api/masters/hsn_codes", "clerk", { name: "6910, 6911" })).toBe(409);
+    expect(await status("post", "/api/masters/hsn_codes", "clerk", { name: `${code.slice(0, 4)}.${code.slice(4, 6)}` })).toBe(201);
+    expect(await status("post", "/api/masters/way_bills", "admin", { name: `12${stamp}` })).toBe(201);
+    // Someone with only the products can choose codes, but not change the list.
+    expect(await status("get", "/api/masters/hsn_codes", "goods")).toBe(200);
+    expect(await status("post", "/api/masters/hsn_codes", "goods", { name: "69101000" })).toBe(403);
+    const product = await call("post", "/api/masters/products", "goods", { name: `BASIN ${stamp}`, hsn_code: `${code}, 69109000` });
+    expect(product.body.data.hsn_code).toBe(`${code}, 69109000`);
+  });
+});
+
 describe("ticked modules", () => {
   it("gives the list of modules to admins only", async () => {
     const res = await call("get", "/api/users/modules", "admin");

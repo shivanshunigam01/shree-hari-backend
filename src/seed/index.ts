@@ -1,19 +1,12 @@
-import { env } from "../config/env.js";
 import { usersRepo, hashPassword } from "../repos/users.js";
 import { mastersRepo } from "../repos/masters.js";
 import { settingsRepo } from "../repos/ops.js";
 import { COMPANY_DEFAULTS } from "../constants/company.js";
 
-export async function seedIfEmpty() {
+/** Demo masters and applications are added only when asked for, so a normal start leaves the data alone. */
+export async function seedIfEmpty({ demo = false } = {}) {
   if ((await usersRepo.count()) === 0) {
-    await usersRepo.create({
-      name: env.adminName,
-      email: env.adminEmail,
-      passwordHash: await hashPassword(env.adminPassword),
-      role: "super_admin",
-      countries: ["ALL"],
-      active: true,
-    });
+    // No admin is created here. Run `npm run seed:admin` to create one from .env.
     await usersRepo.create({
       name: "Rahul Mehta",
       email: "employee@srihari.co",
@@ -22,9 +15,11 @@ export async function seedIfEmpty() {
       countries: ["USA", "Nigeria", "Sri Lanka"],
       active: true,
     });
-    console.log(`Seeded Super Admin ${env.adminName} ${env.adminEmail} / ${env.adminPassword}`);
     console.log("Seeded staff employee@srihari.co / Staff@1234");
   }
+
+  await settingsRepo.save({ ...COMPANY_DEFAULTS, ...(await settingsRepo.get()) });
+  if (!demo) return;
 
   const countries = (await mastersRepo.list("countries")) ?? [];
   if (!countries.length) {
@@ -140,17 +135,6 @@ export async function seedIfEmpty() {
     });
   }
 
-  const admin = await usersRepo.findByEmail(env.adminEmail);
-  if (admin) {
-    const currentName = String((admin as any).name || "").trim();
-    if (currentName !== env.adminName || (admin as any).role !== "super_admin" || (admin as any).active === false) {
-      await usersRepo.save(admin, { name: env.adminName, role: "super_admin", active: true });
-      console.log(`Admin identity locked to ${env.adminName} (${env.adminEmail})`);
-    }
-  }
-
-  await settingsRepo.save({ ...COMPANY_DEFAULTS, ...(await settingsRepo.get()) });
-
   if (process.env.FORCE_JSON_DB !== "1") {
     const { seedDemoPack } = await import("./demo-pack.js");
     await seedDemoPack();
@@ -160,7 +144,7 @@ export async function seedIfEmpty() {
 if (process.argv[1]?.includes("seed")) {
   const { connectDb } = await import("../config/db.js");
   await connectDb();
-  await seedIfEmpty();
+  await seedIfEmpty({ demo: true });
   console.log("Seed complete");
   process.exit(0);
 }

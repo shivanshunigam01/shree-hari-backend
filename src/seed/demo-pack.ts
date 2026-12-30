@@ -154,7 +154,10 @@ export async function seedDemoPack() {
 
   const adminRow = await usersRepo.findByEmail(env.adminEmail);
   const staffRow = (await usersRepo.findByEmail("employee@srihari.co")) || adminRow;
-  if (!adminRow) throw new Error("Seed admin first (npm run seed)");
+  if (!adminRow) {
+    console.log("No admin account yet — skipping demo pack applications.");
+    return;
+  }
   const admin = actorFrom(adminRow);
   const staffUser = actorFrom(staffRow);
   const company = { ...COMPANY_DEFAULTS, ...(await settingsRepo.get()) };

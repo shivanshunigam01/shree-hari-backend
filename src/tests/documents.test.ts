@@ -293,6 +293,30 @@ describe("EXP 3 proforma invoice", () => {
     expect(await pages(12)).toBe(2);
   });
 
+  it("shows the CIF calculation of EXP 137", async () => {
+    const app = {
+      ...exp3, export_terms: "CIF", exchange_rate: 91.5, cif_insurance: 100, cif_freight: 5970, igst_on: true, igst_percent: 18, transit_note: "GOODS IN TRANSIT TO ETHIOPIA",
+      items: [{ description: "WC SANITARY SET", quantity: 195, unit: "SET", rate: 53.215385 }, { description: "SQUATTING PAN", quantity: 2400, unit: "PCS", rate: 8.1 }],
+    };
+    const lines = async (extra: any = {}) => {
+      const pi = (await load({ ...app, ...extra }, true)).getWorksheet("PI")!;
+      const out: string[] = [];
+      pi.eachRow((_, n) => { const v = String(value(pi, `C${n}`) ?? ""); if (/ INR|CIF PRICE|INSURANCE|FREIGHT|TRANSIT/.test(v)) out.push(v); });
+      return out;
+    };
+    const included = ["THIS VALUE ALREADY ADD IN PRODUCTS CIF PRICE", "INSURANCE: 100 USD, FREIGHT: 5970 USD", "GOODS IN TRANSIT TO ETHIOPIA"];
+    expect(await lines()).toEqual(["29817 USD X 91.5 = 2728255.5 INR", "2728255.5 INR X 18% IGST = 491085.99 INR IGST", ...included]);
+    expect(await lines({ igst_on: false })).toEqual(["29817 USD X 91.5 = 2728255.5 INR", ...included]);
+    expect(await lines({ exchange_rate: null })).toEqual(included);
+    expect(await lines({ export_terms: "FOB" })).toEqual([]);
+    // A rupee proforma is already in rupees, so nothing is converted.
+    expect((await lines({ invoice_currency: "INR", final_destination_text: "NEPAL" }))[0]).toBe("29817 INR X 18% IGST = 5367.06 INR IGST");
+    const { sheetLayout } = await import("../services/docs/index.js");
+    const cells = (await sheetLayout({ ...app, cif_insurance: 0, cif_freight: 0, transit_note: "" }, "proforma", false)).pages[0].cells as any[];
+    const paths = cells.flatMap((c) => [c.path, ...(c.parts ?? []).map((p: any) => p.path)]);
+    expect(paths).toEqual(expect.arrayContaining(["cif_insurance", "cif_freight", "transit_note"]));
+  });
+
   it("uses the invoice number until a PI number is typed", async () => {
     const pi = (await load({ invoice_no: "EXP 9", items: [{}] }, true)).getWorksheet("PI")!;
     expect(value(pi, "I4")).toBe("EXP 9");

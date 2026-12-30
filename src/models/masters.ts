@@ -36,6 +36,13 @@ export const Product = modelOf("Product", {
   ...soft,
 });
 
+/** HSN codes that can be chosen for products. `name` is the code. */
+export const HsnCode = modelOf("HsnCode", {
+  name: { type: String, required: true },
+  description: String,
+  ...soft,
+});
+
 export const Country = modelOf("Country", {
   name: { type: String, required: true },
   code: String,
@@ -118,6 +125,7 @@ export const Notification = modelOf("Notification", {
 export const MASTER_MODELS: Record<string, Model<any>> = {
   customers: Customer,
   products: Product,
+  hsn_codes: HsnCode,
   countries: Country,
   ports: Port,
   shipping_lines: ShippingLine,
