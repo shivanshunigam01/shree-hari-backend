@@ -317,6 +317,17 @@ describe("EXP 3 proforma invoice", () => {
     expect(paths).toEqual(expect.arrayContaining(["cif_insurance", "cif_freight", "transit_note"]));
   });
 
+  it("adds other charges to a CIF proforma and its IGST", async () => {
+    const app = { ...exp3, export_terms: "CIF", exchange_rate: 90, cif_freight: 500, cif_insurance: null, other_charge: 250, charges_on: true, igst_on: true, igst_percent: 18 };
+    const pi = (await load(app, true)).getWorksheet("PI")!;
+    const rows: [string, unknown][] = [];
+    pi.eachRow((_, n) => rows.push([String(value(pi, `C${n}`) ?? ""), value(pi, `J${n}`)]));
+    expect(rows).toContainEqual(["OTHER CHARGES", 250]);
+    const text = rows.map(([c]) => c);
+    expect(text).toEqual(expect.arrayContaining(["23750 USD X 90 = 2137500 INR", "2137500 INR X 18% IGST = 384750 INR IGST", "FREIGHT: 500 USD"]));
+    expect((await sheetPdf(app, "proforma")).length).toBeGreaterThan(1000);
+  });
+
   it("uses the invoice number until a PI number is typed", async () => {
     const pi = (await load({ invoice_no: "EXP 9", items: [{}] }, true)).getWorksheet("PI")!;
     expect(value(pi, "I4")).toBe("EXP 9");

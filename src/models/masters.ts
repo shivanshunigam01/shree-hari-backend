@@ -33,6 +33,8 @@ export const Product = modelOf("Product", {
   image_url: String,
   brand_name: String,
   origin_country: { type: String, default: "INDIA" },
+  /** Added by the server when it was typed straight into a proforma. */
+  from_proforma: Boolean,
   ...soft,
 });
 
