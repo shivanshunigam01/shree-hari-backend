@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { authJwt, forbidViewerWrite, requirePermission, type AuthedRequest } from "../middleware/auth.js";
 import { visibleTo } from "../services/applications.js";
+import { linkProducts } from "../services/proforma-products.js";
 import { numbering } from "../services/numbering.js";
 import { writeAudit } from "../services/audit.js";
 import { proformasRepo } from "../repos/proformas.js";
@@ -57,6 +58,7 @@ proformasRouter.post("/", requirePermission("proforma.create"), forbidViewerWrit
     const financial_year = await resolveDocumentYear();
     const typed = String(data.proforma_no || "").trim();
     if (typed) await numbering.assertFree("proforma", typed, financial_year);
+    if (data.items?.length) data.items = await linkProducts(data, [], req.user!);
     const row = await proformasRepo.create({
       ...data,
       ...computeTotals(data),
@@ -88,6 +90,7 @@ proformasRouter.patch("/:id", requirePermission("proforma.edit"), forbidViewerWr
     check(merged);
     const typed = String(merged.proforma_no || "").trim();
     if (typed && typed !== existing.proforma_no) await numbering.assertFree("proforma", typed, existing.financial_year, existing.id);
+    if (data.items?.length) data.items = await linkProducts(merged, existing.items ?? [], req.user!);
     // What an admin approved is no longer what is saved, so it has to be looked at again.
     const again = existing.review_status === REVIEW.approved && !isAdminRole(req.user!.role);
     const row = await proformasRepo.update(existing.id, {

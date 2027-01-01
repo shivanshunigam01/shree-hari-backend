@@ -15,7 +15,7 @@ export async function connectDb() {
   try {
     await mongoose.connect(env.mongoUri, { serverSelectionTimeoutMS: 15000 });
     dbMode = "mongo";
-    console.log("MongoDB connected:", env.mongoUri);
+    console.log("MongoDB connected:", mongoose.connection.host);
     return;
   } catch {
     dbMode = "file";
